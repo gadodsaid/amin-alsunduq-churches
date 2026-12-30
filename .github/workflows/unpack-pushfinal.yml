@@ -8,17 +8,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Inspect package
+      - name: Publish package replace only
         run: |
           set -e
-          ls -l amin-alsunduq-churches-pwa-v1-audit.zip
           sha256sum amin-alsunduq-churches-pwa-v1-audit.zip
           rm -rf /tmp/pkg && mkdir -p /tmp/pkg
           unzip -o amin-alsunduq-churches-pwa-v1-audit.zip -d /tmp/pkg >/dev/null
-          echo "===FILES==="
-          find /tmp/pkg -type f | sort
-          echo "===FINGERPRINT==="
           grep -n "APP_VERSION\|APP_MARK\|APP_BUILD" /tmp/pkg/app.js | head -20
           grep -Eq "APP_VERSION[[:space:]]*=[[:space:]]*1([^0-9]|$)" /tmp/pkg/app.js
-          echo "===SIZES==="
-          find /tmp/pkg -type f -exec wc -c {} + | sort -k2
+          for f in app.js index.html styles.css sw.js manifest.webmanifest; do test -f "/tmp/pkg/$f"; test -f "$f"; cp -a "/tmp/pkg/$f" "$f"; done
+          rm -f amin-alsunduq-churches-pwa-v1-audit.zip .github/workflows/unpack-pushfinal.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git diff --cached --stat
+          git commit -m "Publish audit package v1 replace only"
+          git push
