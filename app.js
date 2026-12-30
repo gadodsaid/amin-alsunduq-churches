@@ -20,13 +20,13 @@ const THEME_KEY='amin-alsunduq-churches-theme';
 const FOUNDER_NAME='صموئيل سمعان';
 const FOUNDER_PHONE='+963938092717';
 const APP_NAME='صندوق الكنيسة';
-const APP_VERSION=1; // بصمة الإصدار الظاهرة «الإصدار ١» ثابتة حتى يقول المستخدم ابدأ بتحديث أرقام الإصدارات
+const APP_VERSION=2; // بصمة الإصدار الظاهرة «الإصدار ٢» ثابتة حتى يقول المستخدم ابدأ بتحديث أرقام الإصدارات
 const APP_MARK='نحو خدمة أفضل · فكرة Samuel Samaan';
 function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d])+' · '+APP_MARK}
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=7; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
+const APP_BUILD=8; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
 const APP_UPDATE_PENDING_KEY='amin-alsunduq-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -229,9 +229,9 @@ function themeHTML(){return `<div class="card"><h3>المظهر والألوان
 <h3>لوحة الألوان</h3><div class="paletteGrid">${Object.keys(PALETTES).map(k=>`<button class="paletteBtn pal-${k} ${theme.palette===k?'themeSel':''}" data-palette="${k}"><span class="palSwatch"></span>${PALETTES[k]}${theme.palette===k?' ✓':''}</button>`).join('')}</div></div>`}
 function bindTheme(){
  const l=document.getElementById('themeLightBtn'),d=document.getElementById('themeDarkBtn');
- if(l)l.onclick=()=>{theme.mode='light';applyTheme();render(true);toast('صار المظهر فاتحًا، وحُفظ على هذا الجهاز.')};
- if(d)d.onclick=()=>{theme.mode='dark';applyTheme();render(true);toast('صار المظهر غامقًا، وحُفظ على هذا الجهاز.')};
- document.querySelectorAll('[data-palette]').forEach(b=>b.onclick=()=>{theme.palette=b.dataset.palette;applyTheme();render(true);toast('طُبّقت لوحة «'+PALETTES[theme.palette]+'» وحُفظت على هذا الجهاز.')});
+ if(l)l.onclick=()=>{theme.mode='light';applyTheme();render(true);};
+ if(d)d.onclick=()=>{theme.mode='dark';applyTheme();render(true);};
+ document.querySelectorAll('[data-palette]').forEach(b=>b.onclick=()=>{theme.palette=b.dataset.palette;applyTheme();render(true);});
 }
 applyTheme();
 
@@ -823,9 +823,9 @@ function isOwner(){return myRole()==='owner'}
 function canEditFinance(){const r=myRole();return r==='owner'||r==='treasurer'}
 function canManageAccounts(){return isOwner()}
 function roleLabel(role){return role==='owner'?'المستقبِل (راعي الكنيسة/صاحب الفعالية)':(ROLES[role]||role||'')}
-function nav(screen,params){stack.push(Object.assign({screen:screen},params||{}));render()}
-function back(){if(stack.length>1)stack.pop();render()}
-function goTab(screen){stack=[{screen:screen}];syncFromRemote();render()}
+function nav(screen,params){hideToast();stack.push(Object.assign({screen:screen},params||{}));render()}
+function back(){hideToast();if(stack.length>1)stack.pop();render()}
+function goTab(screen){hideToast();stack=[{screen:screen}];syncFromRemote();render()}
 /* ---------- حسابات الصندوق ---------- */
 let filters={period:'month',month:currentMonth(),from:todayStr().slice(0,8)+'01',to:todayStr(),search:'',type:'all',category:'all',currency:'all'};
 function inPeriod(date){
@@ -901,6 +901,7 @@ function debtAlerts(){
 }
 
 /* ---------- واجهة مساعدة ---------- */
+function hideToast(){const t=document.getElementById('toast');if(t){clearTimeout(t._h);t.className='toast'}}
 function toast(text,type){
  let t=document.getElementById('toast');
  if(!t){t=document.createElement('div');t.id='toast';t.setAttribute('role','status');t.setAttribute('aria-live','polite');document.body.appendChild(t)}
