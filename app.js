@@ -26,7 +26,7 @@ function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=11; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
+const APP_BUILD=12; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
 const APP_UPDATE_PENDING_KEY='amin-alsunduq-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -923,12 +923,13 @@ async function refreshAutoUsd(force){
      autoUsdRate={buy:parsed.buy,sell:parsed.sell,at:new Date().toISOString(),source:'sp-today.com'};
      autoUsdError='';
      try{localStorage.setItem(USD_AUTO_KEY,JSON.stringify(autoUsdRate))}catch(e){}
-     if(changed&&me())render(true);
+     if(me())render(true);
      return true;
     }
    }catch(e){}
   }
   autoUsdError='تعذّر جلب سعر الدولار من موقع الليرة اليوم الآن؛ يُستعمل السعر اليدوي حتى يعود الاتصال.';
+  if(me())render(true);
   return false;
  }finally{autoUsdFetching=false}
 }
@@ -1881,6 +1882,27 @@ function bindFilters(){
  const cur=document.getElementById('filterCurrency');
  if(cur)cur.onchange=()=>{filters.currency=cur.value;render(true)};
 }
+
+function usdCardHTML(){
+ const r=effectiveRates();
+ const has=r.buy>0&&r.sell>0;
+ const newBuy=has?fmtNum(r.buy/100):'—', newSell=has?fmtNum(r.sell/100):'—';
+ return `<div class="card" style="border:2px solid var(--gold,#c9a227)">
+ <h3>💵 سعر الدولار — الليرة اليوم</h3>
+ ${has?`<div class="stats">
+  <div class="card stat"><b>${esc(newBuy)} ل.س جديدة</b><span>شراء · ${esc(fmtNum(r.buy))} ل.س قديمة</span></div>
+  <div class="card stat"><b>${esc(newSell)} ل.س جديدة</b><span>مبيع · ${esc(fmtNum(r.sell))} ل.س قديمة</span></div>
+ </div>
+ <div class="filterGrid">
+  <label>دولار $<input id="usdConvInput" inputmode="decimal" value="100"></label>
+  <label>ليرة سورية جديدة<input id="usdConvOut" readonly value="${esc(fmtNum(100*r.buy/100))}"></label>
+ </div>`
+ :`<p class="err">سعر الدولار غير محدد بعد. اضغط «تحديث السعر» ليأتي من موقع الليرة اليوم، أو أدخله يدويًا من الإعدادات.</p>`}
+ <div class="sub">المصدر: <a href="https://sp-today.com/currencies" target="_blank" rel="noopener">الليرة اليوم — sp-today.com</a> (سوريا - عام) · ${esc(rateSourceLabel())}. التحويلات في التطبيق تقريبية بهذا السعر.</div>
+ ${autoUsdError?`<p class="err">${esc(autoUsdError)}</p>`:''}
+ <div class="row"><button class="primary small" data-refresh-usd="1">🔄 تحديث السعر</button><button class="small" data-usd-manual="1">✏️ إدخال يدوي</button></div>
+ </div>`;
+}
 function totalsCardsHTML(totals,title){
  const uni=unifiedNet(totals);
  return `<h3>${esc(title)}</h3><div class="stats">
@@ -1920,6 +1942,7 @@ function homeHTML(){
  ${treasurerName()?`<p class="note">أمين الصندوق: <b>${esc(treasurerName())}</b></p>`:''}
  ${canEditFinance()?`<div class="row"><button class="primary" id="addIncomeBtn" style="flex:1">+ تسجيل وارد</button><button class="primary" id="addExpenseBtn" style="flex:1">+ تسجيل مصروف</button></div>`
   :`<p class="note">صفتك اطلاع فقط: ترى الصندوق وتقاريره دون تسجيل أو تعديل أو حذف.</p>`}
+ ${usdCardHTML()}
  ${debtAlertHTML()}
  ${totalsCardsHTML(currentTotals(),'الصافي الحالي لكل عملة (كل الفترات)')}
  ${filtersHTML(false,true)}
@@ -1934,6 +1957,7 @@ function transactionsHTML(){
  const list=filteredTransactions();
  const totals=totalsByCurrency(list);
  return `<h2>الحركات — وارد ومصروف</h2>
+ ${usdCardHTML()}
  ${canEditFinance()?`<div class="row"><button class="primary" id="addIncomeBtn" style="flex:1">+ تسجيل وارد</button><button class="primary" id="addExpenseBtn" style="flex:1">+ تسجيل مصروف</button></div>`
   :`<p class="note">اطلاع فقط، بلا تسجيل أو تعديل أو حذف.</p>`}
  ${filtersHTML(true)}
@@ -2111,6 +2135,7 @@ function reportsHTML(){
  const uni=unifiedNet(currentTotals());
  return `<h2>تقارير الصندوق</h2>
  <p class="note">${esc(churchName())}${treasurerName()?' · أمين الصندوق: '+esc(treasurerName()):''}</p>
+ ${usdCardHTML()}
  ${filtersHTML(true)}
  <div class="card"><h3>ملخص ${esc(periodLabel())} (${list.length} حركة معروضة)</h3>
  <div class="tableWrap"><table class="report"><thead><tr><th>العملة</th><th>الوارد</th><th>المصروف</th><th>الصافي</th></tr></thead><tbody>
@@ -2248,6 +2273,15 @@ function bind(cur){
  const backEl=document.getElementById('backBtn');
  if(backEl)backEl.onclick=()=>back();
  bindFilters();
+
+ document.querySelectorAll('[data-refresh-usd]').forEach(el=>el.onclick=()=>guard('refreshUsdCard',el,async()=>{
+  const ok=await refreshAutoUsd(true);
+  toast(ok?'تم تحديث السعر الآن من «الليرة اليوم» ✓ شراء '+fmtNum(autoUsdRate.buy/100)+' · مبيع '+fmtNum(autoUsdRate.sell/100)+' ل.س جديدة':'تعذّر جلب سعر الدولار من موقع الليرة اليوم الآن؛ بقي السعر السابق أو اليدوي.',ok?'ok':'err');
+  render(true);
+ }));
+ document.querySelectorAll('[data-usd-manual]').forEach(el=>el.onclick=()=>goTab('settings'));
+ const convIn=document.getElementById('usdConvInput'),convOut=document.getElementById('usdConvOut');
+ if(convIn&&convOut)convIn.oninput=()=>{const v=parseAmount(convIn.value||'0');const r=effectiveRates();convOut.value=(v>0&&r.buy>0)?fmtNum(v*r.buy/100):''};
  const addIncome=document.getElementById('addIncomeBtn');
  if(addIncome)addIncome.onclick=()=>nav('txForm',{type:'income'});
  const addExpense=document.getElementById('addExpenseBtn');
