@@ -21,7 +21,7 @@ function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=1; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
+const APP_BUILD=2; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
 const APP_UPDATE_PENDING_KEY='amin-alsunduq-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -214,7 +214,7 @@ function initAppUpdate(){
  checkForAppUpdate(false);
 }
 /* المظهر: فاتح/غامق ولوحات ألوان، يُحفظ على الجهاز فقط */
-const PALETTES={navy:'كحلي وذهبي',olive:'زيتوني',burgundy:'عنابي',teal:'فيروزي',plum:'بنفسجي',slate:'رمادي أزرق',blackgold:'نور المذبح · أسود وذهبي',burgundywhite:'كرمة العهد · خمري غامق وأبيض'};
+const PALETTES={navy:'كحلي وذهبي',olive:'زيتوني',burgundy:'عنابي',teal:'فيروزي',plum:'بنفسجي',slate:'رمادي أزرق',blackgold:'أسود وذهبي',burgundywhite:'كرمة العهد · خمري غامق وأبيض'};
 function loadTheme(){try{const t=JSON.parse(localStorage.getItem(THEME_KEY)||'null');if(t&&(t.mode==='light'||t.mode==='dark')&&PALETTES[t.palette])return t}catch(e){}return {mode:'light',palette:'navy'}}
 let theme=loadTheme();
 function applyTheme(){document.documentElement.dataset.theme=theme.mode;document.documentElement.dataset.palette=theme.palette;try{localStorage.setItem(THEME_KEY,JSON.stringify(theme))}catch(e){}}
