@@ -26,7 +26,7 @@ function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=10; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
+const APP_BUILD=11; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
 const APP_UPDATE_PENDING_KEY='amin-alsunduq-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -1149,7 +1149,12 @@ async function tagPushSubscription(force){
   return {ok:false,reason:'not-subscribed'};
  }
  const sig=pushSignature(idn);
- if(!force&&pushLinkState==='linked'&&pushLinkSignature===sig)return {ok:true,cached:true};
+ // كل تطبيقات الكنائس على تطبيق OneSignal نفسه ونطاقه نفسه، ففتح تطبيق آخر
+ // يبدّل external_id لهذا الجهاز. لا نثق بذاكرة «مرتبط» وحدها: نتحقق من
+ // الهوية الفعلية عند الخدمة، وإن اختلفت نعيد الربط فورًا وإلا انقطعت
+ // إشعارات الصندوق بصمت رغم ظهورها مفعّلة ومرتبطة.
+ const actualExt=OS.User?OS.User.externalId:undefined;
+ if(!force&&pushLinkState==='linked'&&pushLinkSignature===sig&&actualExt!==undefined&&actualExt!==null&&String(actualExt)===pushExternalId(idn))return {ok:true,cached:true};
  try{
   if(!OS.login)throw new Error('مكتبة الإشعارات لا تدعم ربط رقم التعريف (login).');
   await OS.login(pushExternalId(idn));
@@ -1305,6 +1310,7 @@ async function relayPushRequest(req){
   const data=await r.json().catch(()=>({}));
   if(r.ok&&data.ok)return {ok:true,recipients:(typeof data.recipients==='number'?data.recipients:null),duplicate:!!data.duplicate};
   let detail=data.detail||PUSH_RELAY_REASONS[data.reason]||data.error||data.message||('HTTP '+r.status);
+  if(/invalid_aliases|HTTP 200/i.test(String(detail))||data.reason==='onesignal')detail=PUSH_RELAY_REASONS['no-recipients'];
   if(r.status===404&&!data.reason)detail='وسيط الإشعارات غير منشور على الخادم بعد (HTTP 404).';
   return {ok:false,reason:data.reason||('http-'+r.status),detail:detail};
  }catch(e){
@@ -1352,7 +1358,11 @@ async function processPendingPushRequests(manual){
 }
 async function sendTestPush(){
  const idn=pushIdentity();if(!idn)return;
- if(pushState!=='subscribed'){toast('فعّل الإشعارات الفورية أولًا من زر التفعيل، ثم جرّب الإشعار التجريبي.','warn');return}
+ // إعادة ربط هذا الجهاز بصندوق الكنيسة تحديدًا قبل التجريبي، لأن فتح تطبيق
+ // كنيسة آخر على OneSignal نفسه قد بدّل هوية الجهاز فلا يصل شيء.
+ if(pushState!=='subscribed')await enablePush();
+ else await tagPushSubscription(true);
+ if(pushState!=='subscribed'||pushLinkState!=='linked'){toast('لم يكتمل تفعيل الإشعارات وربطها بك في صندوق الكنيسة على هذا الجهاز: '+(pushLinkError||pushError||'اضغط إعادة التفعيل ثم أعد التجريبي.'),'warn');render(true);return}
  toast('جارٍ إرسال إشعار تجريبي إليك عبر الوسيط الخادمي…');
  const req=queuePushRequest('test',uid(),'إشعار تجريبي من تطبيق '+PUSH_APP_NAME+' ✓',idn.code,'التجريبي إليك');
  persist();
