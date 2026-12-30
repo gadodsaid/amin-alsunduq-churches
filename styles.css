@@ -1,5 +1,5 @@
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,'Segoe UI',Tahoma,sans-serif;background:#f6f3ea;color:#16233a;font-size:18px}
-#topbar{background:#0b2440;color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px;position:sticky;top:0;z-index:5}
+#topbar{background:#0b2440;color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px;position:static}
 #topbar:empty{display:none}.brand{display:flex;gap:10px;align-items:center}.title{font-weight:800;font-size:22px}.sub{color:#8a94a6;font-size:14px}#topbar .sub{color:#c9d4e6}.who{text-align:left;font-size:15px}
 main{max-width:900px;margin:0 auto;padding:16px 16px 110px}
 h2{margin:8px 0 14px}h3{margin:18px 0 8px}
@@ -184,7 +184,7 @@ table.report th{background:var(--brand-gradient);color:var(--brand-ink)}
 .securityStatement{text-align:center}
 .securityStatement p{margin:6px 0 0}
 
-/* رصيد الصندوق الحالي ظاهر دائمًا في الترويسة الثابتة */
+/* الشاشة متحدة تُسحب للأعلى كاملة: الترويسة ورصيد الصندوق جزء من الصفحة لا ثابتان يحجبان المحتوى */
 #topbar{flex-wrap:wrap}
 .fundBalance{flex:1 1 100%;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.35);border-radius:14px;padding:8px 10px}
 .balanceTitle{font-weight:800}.balanceTitle small{font-weight:400;opacity:.85}
