@@ -26,7 +26,7 @@ function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=12; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
+const APP_BUILD=14; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
 const APP_UPDATE_PENDING_KEY='amin-alsunduq-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -914,18 +914,30 @@ async function refreshAutoUsd(force){
  autoUsdFetching=true;autoUsdLastTry=Date.now();
  const target='https://sp-today.com/currencies';
  const urls=[target,'https://api.allorigins.win/raw?url='+encodeURIComponent(target),'https://test.sp-today.com/currencies'];
+ const applyRate=(buy,sell)=>{
+  autoUsdRate={buy:buy,sell:sell,at:new Date().toISOString(),source:'sp-today.com'};
+  autoUsdError='';
+  try{localStorage.setItem(USD_AUTO_KEY,JSON.stringify(autoUsdRate))}catch(e){}
+  if(me())render(true);
+  return true;
+ };
  try{
+  /* الوسيط الخادمي أولًا: الجلب المباشر من الهاتف يتعذر (CORS/شبكة)،
+     والوسيط يجلب من الليرة اليوم خادميًا ويعيد شراء/مبيع بالقديمة. */
+  try{
+   const ctl=('AbortController' in window)?new AbortController():null;
+   const timer=ctl?setTimeout(()=>ctl.abort(),15000):null;
+   try{
+    const res=await fetch(SB_URL+'/functions/v1/usd-rate',{method:'POST',headers:sbHeaders(),body:'{}',cache:'no-store',signal:ctl?ctl.signal:undefined});
+    const data=await res.json().catch(()=>null);
+    if(res.ok&&data&&data.ok&&data.buy>=5000&&data.sell>=data.buy&&data.sell-data.buy<=2000)
+     return applyRate(Number(data.buy),Number(data.sell));
+   }finally{if(timer)clearTimeout(timer)}
+  }catch(e){}
   for(const url of urls){
    try{
     const parsed=parseSpTodayUsd(await fetchTextTimeout(url,12000));
-    if(parsed){
-     const changed=!autoUsdRate||autoUsdRate.buy!==parsed.buy||autoUsdRate.sell!==parsed.sell;
-     autoUsdRate={buy:parsed.buy,sell:parsed.sell,at:new Date().toISOString(),source:'sp-today.com'};
-     autoUsdError='';
-     try{localStorage.setItem(USD_AUTO_KEY,JSON.stringify(autoUsdRate))}catch(e){}
-     if(me())render(true);
-     return true;
-    }
+    if(parsed)return applyRate(parsed.buy,parsed.sell);
    }catch(e){}
   }
   autoUsdError='تعذّر جلب سعر الدولار من موقع الليرة اليوم الآن؛ يُستعمل السعر اليدوي حتى يعود الاتصال.';
@@ -1225,7 +1237,7 @@ function recordPushResult(ok,text){
  try{localStorage.setItem(PUSH_RESULT_STORAGE,JSON.stringify(lastPushResult))}catch(e){}
  return lastPushResult;
 }
-function pendingPushCount(){return (db.pushRequests||[]).filter(r=>r&&r.status!=='sent').length}
+function pendingPushCount(){return (db.pushRequests||[]).filter(r=>r&&r.status==='pending').length}
 function pushBannerHTML(){
  // زر الإشعارات الفورية ظاهر دائمًا بحالته الصحيحة، ولا يختفي بصمت أبدًا
  const idn=pushIdentity();if(!idn)return '';
@@ -1266,7 +1278,7 @@ function normalizePushRequests(list){
  if(!Array.isArray(list))return [];
  return list.filter(x=>x&&x.id&&x.kind&&x.sourceId)
   .map(x=>Object.assign({fromCode:'',text:'',destLabel:'',at:null,_u:null,status:'pending',claimedBy:null,claimedAt:null,attempts:0,nextAttemptAt:null,lastError:null,sentAt:null,recipients:null},x,
-   {text:String(x.text||'').slice(0,300),status:x.status==='sent'?'sent':'pending',attempts:Number(x.attempts)||0}))
+   {text:String(x.text||'').slice(0,300),status:(x.status==='sent'||x.status==='done')?x.status:'pending',attempts:Number(x.attempts)||0}))
   .sort((a,b)=>new Date(a.at||0)-new Date(b.at||0)).slice(-50);
 }
 function mergePushRequests(remoteList,localList){
@@ -1275,8 +1287,8 @@ function mergePushRequests(remoteList,localList){
  normalizePushRequests(localList).forEach(x=>{
   const r=map[x.id];
   if(!r){map[x.id]=x;return}
-  if(r.status==='sent'&&x.status!=='sent')return; // المُرسل لا يرجع منتظرًا أبدًا
-  if(x.status==='sent'&&r.status!=='sent'){map[x.id]=x;return}
+  if((r.status==='sent'||r.status==='done')&&x.status==='pending')return; // المنتهي لا يرجع منتظرًا أبدًا
+  if((x.status==='sent'||x.status==='done')&&r.status==='pending'){map[x.id]=x;return}
   if(new Date(x._u||0)>new Date(r._u||0))map[x.id]=x;
  });
  return normalizePushRequests(Object.values(map));
@@ -1309,7 +1321,7 @@ async function relayPushRequest(req){
   const r=await fetch(SB_URL+'/functions/v1/'+PUSH_RELAY_FUNCTION,{method:'POST',headers:sbHeaders(),
    body:JSON.stringify({rowId:ROW_ID,requestId:req.id,appUrl:currentChurchLink()})});
   const data=await r.json().catch(()=>({}));
-  if(r.ok&&data.ok)return {ok:true,recipients:(typeof data.recipients==='number'?data.recipients:null),duplicate:!!data.duplicate};
+  if(r.ok&&data.ok)return {ok:true,recipients:(typeof data.recipients==='number'?data.recipients:null),duplicate:!!data.duplicate,skipped:!!data.skipped};
   let detail=data.detail||PUSH_RELAY_REASONS[data.reason]||data.error||data.message||('HTTP '+r.status);
   if(/invalid_aliases|HTTP 200/i.test(String(detail))||data.reason==='onesignal')detail=PUSH_RELAY_REASONS['no-recipients'];
   if(r.status===404&&!data.reason)detail='وسيط الإشعارات غير منشور على الخادم بعد (HTTP 404).';
@@ -1319,19 +1331,22 @@ async function relayPushRequest(req){
  }
 }
 async function deliverPushRequest(req,destLabel){
+ // إعادة ربط هوية هذا الجهاز بالصندوق قبل الإرسال: إن كان الطرف واحدًا
+ // فالإشعار يصل إليه نفسه، وتبديل الهوية بتطبيق كنيسة آخر هو سبب عدم الوصول.
+ if(pushState==='subscribed')await tagPushSubscription(true);
  const relay=await relayPushRequest(req);
  const cur=(db.pushRequests||[]).find(x=>x.id===req.id)||req;
  if(relay.ok){
-  cur.status='sent';cur.sentAt=nowISO();cur._u=cur.sentAt;cur.claimedBy=null;cur.claimedAt=null;cur.lastError=null;cur.nextAttemptAt=null;
+  cur.status=relay.skipped?'done':'sent';cur.sentAt=nowISO();cur._u=cur.sentAt;cur.claimedBy=null;cur.claimedAt=null;cur.lastError=null;cur.nextAttemptAt=null;
   if(typeof relay.recipients==='number')cur.recipients=relay.recipients;
   persist();await save();
-  recordPushResult(true,'نجح الإرسال الفوري '+destLabel+(relay.duplicate?' (كان مُرسلًا من قبل، فلم يُكرر)':relay.recipients!==null?' (المستلمون: '+relay.recipients+')':'')+'.');
+  recordPushResult(true,relay.skipped?'أُغلق طلب إشعار قديم لم يعد له مصدر، فلا يبقى منتظرًا.':'نجح الإرسال الفوري '+destLabel+(relay.duplicate?' (كان مُرسلًا من قبل، فلم يُكرر)':relay.recipients!==null?' (المستلمون: '+relay.recipients+')':'')+'.');
  }else if(relay.reason==='in-progress'){
   recordPushResult(false,'الإرسال الفوري '+destLabel+' جارٍ من جهاز آخر الآن، والطلب منتظر حتى تظهر نتيجته.');
  }else{
   cur.status='pending';cur.attempts=(cur.attempts||0)+1;cur.claimedBy=null;cur.claimedAt=null;
   cur.lastError=relay.detail||relay.reason||'تعذر الإرسال';
-  cur.nextAttemptAt=new Date(Date.now()+Math.min(1800000,60000*Math.pow(2,Math.min(cur.attempts,5)))).toISOString();
+  cur.nextAttemptAt=new Date(Date.now()+Math.min(300000,15000*Math.pow(2,Math.min(cur.attempts-1,5)))).toISOString();
   cur._u=nowISO();persist();await save();
   recordPushResult(false,'فشل الإرسال الفوري '+destLabel+': '+cur.lastError+' الطلب محفوظ منتظرًا وسيُعاد تلقائيًا أو بزر «إعادة إرسال المنتظر».');
  }
@@ -1345,8 +1360,8 @@ async function processPendingPushRequests(manual){
  if(manual){try{await syncFromRemote()}catch(e){}}
  if(dirty)await save(); // حتى يجد الوسيط الطلب ومصدره على الخادم
  const now=Date.now();
- const due=(db.pushRequests||[]).filter(r=>r&&r.status!=='sent'&&
-  (manual||((!r.nextAttemptAt||new Date(r.nextAttemptAt).getTime()<=now)&&(r.attempts||0)<20)));
+ const due=(db.pushRequests||[]).filter(r=>r&&r.status==='pending'&&
+  (manual||((!r.nextAttemptAt||new Date(r.nextAttemptAt).getTime()<=now)&&(r.attempts||0)<50)));
  if(!due.length)return {sent:0,kept:pendingPushCount()};
  pendingPushProcessing=true;let sent=0,kept=0;
  try{
@@ -1372,7 +1387,15 @@ async function sendTestPush(){
   recordPushResult(false,'تعذّر حفظ طلب الإشعار التجريبي على الخادم الآن، فبقي منتظرًا وسيُرسل عند عودة الاتصال.');
   toast(lastPushResult.text,'warn');render(true);return;
  }
- await deliverPushRequest(req,'التجريبي إليك');
+ await new Promise(r=>setTimeout(r,1500)); // مهلة انتشار الربط عند خدمة الإشعارات
+ let relay=await deliverPushRequest(req,'التجريبي إليك');
+ for(let i=0;i<2&&!relay.ok&&relay.reason==='no-recipients';i++){
+  await new Promise(r=>setTimeout(r,3000*(i+1)));
+  await tagPushSubscription(true);
+  const cur=(db.pushRequests||[]).find(x=>x.id===req.id);
+  if(cur){cur.nextAttemptAt=null;cur.status='pending'}
+  relay=await deliverPushRequest(req,'التجريبي إليك');
+ }
 }
 function bindPushButtons(){
  ['enablePushBtn','enablePushBtn2'].forEach(id=>{
@@ -1896,7 +1919,9 @@ function usdCardHTML(){
  <div class="filterGrid">
   <label>دولار $<input id="usdConvInput" inputmode="decimal" value="100"></label>
   <label>ليرة سورية جديدة<input id="usdConvOut" readonly value="${esc(fmtNum(100*r.buy/100))}"></label>
- </div>`
+  <label>ليرة سورية قديمة<input id="usdConvOutOld" readonly value="${esc(fmtNum(100*r.buy))}"></label>
+ </div>
+ <div class="sub">الليرة السورية الجديدة = 100 ليرة سورية قديمة.</div>`
  :`<p class="err">سعر الدولار غير محدد بعد. اضغط «تحديث السعر» ليأتي من موقع الليرة اليوم، أو أدخله يدويًا من الإعدادات.</p>`}
  <div class="sub">المصدر: <a href="https://sp-today.com/currencies" target="_blank" rel="noopener">الليرة اليوم — sp-today.com</a> (سوريا - عام) · ${esc(rateSourceLabel())}. التحويلات في التطبيق تقريبية بهذا السعر.</div>
  ${autoUsdError?`<p class="err">${esc(autoUsdError)}</p>`:''}
@@ -2280,8 +2305,8 @@ function bind(cur){
   render(true);
  }));
  document.querySelectorAll('[data-usd-manual]').forEach(el=>el.onclick=()=>goTab('settings'));
- const convIn=document.getElementById('usdConvInput'),convOut=document.getElementById('usdConvOut');
- if(convIn&&convOut)convIn.oninput=()=>{const v=parseAmount(convIn.value||'0');const r=effectiveRates();convOut.value=(v>0&&r.buy>0)?fmtNum(v*r.buy/100):''};
+ const convIn=document.getElementById('usdConvInput'),convOut=document.getElementById('usdConvOut'),convOutOld=document.getElementById('usdConvOutOld');
+ if(convIn&&convOut)convIn.oninput=()=>{const v=parseAmount(convIn.value||'0');const r=effectiveRates();convOut.value=(v>0&&r.buy>0)?fmtNum(v*r.buy/100):'';if(convOutOld)convOutOld.value=(v>0&&r.buy>0)?fmtNum(v*r.buy):''};
  const addIncome=document.getElementById('addIncomeBtn');
  if(addIncome)addIncome.onclick=()=>nav('txForm',{type:'income'});
  const addExpense=document.getElementById('addExpenseBtn');
