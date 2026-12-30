@@ -28,7 +28,7 @@ function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=20; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
+const APP_BUILD=21; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
 const APP_UPDATE_PENDING_KEY='amin-alsunduq-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -1463,7 +1463,33 @@ function bindPushButtons(){
 }
 
 /* ---------- الرسم ---------- */
+/* لا إعادة رسم كاملة أثناء تفاعل المستخدم مع أي حقل أو قائمة أو منتقي
+   تاريخ (تصفية الحركات والتقارير، نوع الوارد/المصروف وبنده وعملته وتاريخه):
+   الاستبدال كان يُغلق القائمة/المنتقي/لوحة المفاتيح على الهاتف فتبدو
+   الخيارات لا تعمل. الرسم المؤجل يُنفَّذ بعد انتهاء التفاعل. */
+let lastControlInteractionAt=0,deferredRenderTimer=null,deferredRenderPending=false;
+document.addEventListener('focusin',e=>{if(e.target&&/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))lastControlInteractionAt=Date.now()},true);
+document.addEventListener('input',e=>{if(e.target&&/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))lastControlInteractionAt=Date.now()},true);
+document.addEventListener('change',e=>{if(e.target&&/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))lastControlInteractionAt=Date.now()},true);
+document.addEventListener('focusout',e=>{
+ if(deferredRenderPending&&e.target&&/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)){
+  clearTimeout(deferredRenderTimer);
+  deferredRenderTimer=setTimeout(()=>{if(deferredRenderPending){deferredRenderPending=false;render(true)}},700);
+ }
+},true);
+function shouldDeferRender(){
+ const ae=document.activeElement;
+ if(ae&&/INPUT|SELECT|TEXTAREA/.test(ae.tagName)&&document.getElementById('app')&&document.getElementById('app').contains(ae))return true;
+ return Date.now()-lastControlInteractionAt<600;
+}
 function render(preserve){
+ if(preserve&&shouldDeferRender()){
+  deferredRenderPending=true;
+  clearTimeout(deferredRenderTimer);
+  deferredRenderTimer=setTimeout(()=>{if(deferredRenderPending){deferredRenderPending=false;render(true)}},700);
+  return;
+ }
+ deferredRenderPending=false;
  const savedInputs=preserve?captureInputs():null;
  const app=document.getElementById('app');const top=document.getElementById('topbar');const navEl=document.getElementById('bottomnav');
  if(!app||!top||!navEl)return;
@@ -1919,14 +1945,14 @@ function filtersHTML(showTypeCategory,periodOnly){
  db.transactions.forEach(t=>{if((filters.type==='all'||t.type===filters.type)&&t.category&&!cats.includes(t.category))cats.push(t.category)});
  return `<div class="card"><h3>الفترة والبحث والتصفية</h3>
  <div class="periodRow">
-  <button class="small ${filters.period==='month'?'themeSel':''}" data-period="month">شهر</button>
-  <button class="small ${filters.period==='all'?'themeSel':''}" data-period="all">كل الفترات</button>
-  <button class="small ${filters.period==='custom'?'themeSel':''}" data-period="custom">فترة محددة</button>
+  <button type="button" class="small ${filters.period==='month'?'themeSel':''}" data-period="month">شهر</button>
+  <button type="button" class="small ${filters.period==='all'?'themeSel':''}" data-period="all">كل الفترات</button>
+  <button type="button" class="small ${filters.period==='custom'?'themeSel':''}" data-period="custom">فترة محددة</button>
  </div>
  ${filters.period==='month'?`<label>الشهر<input type="month" id="filterMonth" value="${esc(filters.month)}"></label>`:''}
  ${filters.period==='custom'?`<div class="filterGrid"><label>من تاريخ<input type="date" id="filterFrom" value="${esc(filters.from)}"></label><label>إلى تاريخ<input type="date" id="filterTo" value="${esc(filters.to)}"></label></div>`:''}
  ${periodOnly?'':`<div class="filterGrid">
-  <label>بحث<input id="filterSearch" maxlength="60" placeholder="بند أو ملاحظة أو اسم أو مبلغ" value="${esc(filters.search)}"></label>
+  <label>بحث<input type="search" autocomplete="off" id="filterSearch" maxlength="60" placeholder="بند أو ملاحظة أو اسم أو مبلغ" value="${esc(filters.search)}"></label>
   ${showTypeCategory?`<label>النوع<select id="filterType">
     <option value="all" ${filters.type==='all'?'selected':''}>وارد ومصروف</option>
     <option value="income" ${filters.type==='income'?'selected':''}>وارد فقط</option>
@@ -1987,16 +2013,18 @@ function bindFilters(){
  const search=document.getElementById('filterSearch');
  if(search){search.oninput=()=>{filters.search=search.value;clearTimeout(filterSearchTimer);filterSearchTimer=setTimeout(refreshFilterResults,250)};search.onchange=()=>refreshFilterResults()}
  const type=document.getElementById('filterType');
- if(type)type.onchange=()=>{
+ if(type){const onType=()=>{
+  if(type.dataset.lastValue===type.value&&filters.type===type.value){refreshFilterResults();return}
+  type.dataset.lastValue=type.value;
   filters.type=type.value;filters.category='all';
   const cat=document.getElementById('filterCategory');
-  if(cat)cat.innerHTML='<option value="all">كل البنود</option>'+filterCats().map(c=>'<option value="'+esc(c)+'">'+esc(c)+'</option>').join('');
+  if(cat){cat.innerHTML='<option value="all">كل البنود</option>'+filterCats().map(c=>'<option value="'+esc(c)+'">'+esc(c)+'</option>').join('');cat.value='all'}
   refreshFilterResults();
- };
+ };type.onchange=onType;type.oninput=onType}
  const cat=document.getElementById('filterCategory');
- if(cat)cat.onchange=()=>refreshFilterResults();
+ if(cat){cat.onchange=()=>refreshFilterResults();cat.oninput=()=>refreshFilterResults()}
  const cur=document.getElementById('filterCurrency');
- if(cur)cur.onchange=()=>refreshFilterResults();
+ if(cur){cur.onchange=()=>refreshFilterResults();cur.oninput=()=>refreshFilterResults()}
  const apply=document.getElementById('applyFiltersBtn');
  if(apply)apply.onclick=()=>{refreshFilterResults();toast('طُبّقت التصفية: '+filteredTransactions().length+' حركة في '+periodLabel()+'.')};
  const reset=document.getElementById('resetFiltersBtn');
@@ -2042,7 +2070,7 @@ function txCardHTML(t,showActions){
  <span class="txAmount ${inc?'amountIn':'amountOut'}" ${t.voidedAt?'style="text-decoration:line-through"':''}>${inc?'+':'−'} ${esc(fmtMoney(t.amount,t.currency))}</span></div>
  <div class="sub">${esc(dateLabel(t.date))}${t.person?' · '+esc(t.person):''}${t.note?' · '+esc(t.note):''}</div>
  ${t.createdByName?`<div class="sub">سجّلها: ${esc(t.createdByName)}</div>`:''}${correctionsHTML(t)}
- ${showActions&&canEditFinance()&&!t.voidedAt?`<div class="row"><button class="small" data-edit-tx="${t.id}">تعديل</button><button class="danger small" data-del-tx="${t.id}">شطب</button></div>`:''}
+ ${showActions&&canEditFinance()&&!t.voidedAt?`<div class="row"><button type="button" class="small" data-edit-tx="${t.id}">تعديل</button><button type="button" class="danger small" data-del-tx="${t.id}">شطب</button></div>`:''}
  </div>`;
 }
 function debtAlertHTML(){
@@ -2063,7 +2091,7 @@ function homeHTML(){
  return `${appUpdatePanelHTML()}
  <h2>صندوق ${esc(churchName())}</h2>
  ${treasurerName()?`<p class="note">أمين الصندوق: <b>${esc(treasurerName())}</b></p>`:''}
- ${canEditFinance()?`<div class="row"><button class="primary" id="addIncomeBtn" style="flex:1">+ تسجيل وارد</button><button class="primary" id="addExpenseBtn" style="flex:1">+ تسجيل مصروف</button></div>`
+ ${canEditFinance()?`<div class="row"><button type="button" class="primary" id="addIncomeBtn" style="flex:1">+ تسجيل وارد</button><button type="button" class="primary" id="addExpenseBtn" style="flex:1">+ تسجيل مصروف</button></div>`
   :`<p class="note">صفتك اطلاع فقط: ترى الصندوق وتقاريره دون تسجيل أو تعديل أو حذف.</p>`}
  ${usdCardHTML()}
  ${debtAlertHTML()}
@@ -2086,7 +2114,7 @@ function transactionsHTML(){
  const totals=totalsByCurrency(list);
  return `<h2>الحركات — وارد ومصروف</h2>
  ${usdCardHTML()}
- ${canEditFinance()?`<div class="row"><button class="primary" id="addIncomeBtn" style="flex:1">+ تسجيل وارد</button><button class="primary" id="addExpenseBtn" style="flex:1">+ تسجيل مصروف</button></div>`
+ ${canEditFinance()?`<div class="row"><button type="button" class="primary" id="addIncomeBtn" style="flex:1">+ تسجيل وارد</button><button type="button" class="primary" id="addExpenseBtn" style="flex:1">+ تسجيل مصروف</button></div>`
   :`<p class="note">اطلاع فقط، بلا تسجيل أو تعديل أو حذف.</p>`}
  ${filtersHTML(true)}
  <div id="filterResults">${transactionsResultsHTML()}</div>`;
@@ -2448,11 +2476,13 @@ function bind(cur){
  document.querySelectorAll('[data-open-debt]').forEach(el=>el.onclick=()=>nav('debtDetail',{id:el.dataset.openDebt}));
  // نموذج حركة
  const txType=document.getElementById('txType');
- if(txType)txType.onchange=()=>{
+ if(txType){const onTxType=()=>{
+  if(txType.dataset.lastValue===txType.value)return;
+  txType.dataset.lastValue=txType.value;
   const cats=txType.value==='income'?INCOME_CATS:EXPENSE_CATS;
   const sel=document.getElementById('txCategory');
-  if(sel)sel.innerHTML=cats.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
- };
+  if(sel){const prev=sel.value;sel.innerHTML=cats.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');sel.value=cats.includes(prev)?prev:cats[0]}
+ };txType.dataset.lastValue=txType.value;txType.onchange=onTxType;txType.oninput=onTxType}
  const saveTx=document.getElementById('saveTxBtn');
  if(saveTx)saveTx.onclick=()=>guard('saveTx',saveTx,async()=>{
   if(!canEditFinance()){toast('اطلاع فقط، لا تسجيل.','err');return}
