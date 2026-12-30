@@ -1,0 +1,1766 @@
+'use strict';
+/* صندوق الكنيسة — نسخة الكنائس والفعاليات
+   نحو خدمة أفضل · فكرة Samuel Samaan
+   المؤسس صموئيل سمعان وحده يشارك التطبيق ويحدد اسم الكنيسة/الفعالية واسم
+   المستقبِل (راعي الكنيسة/صاحب الفعالية) ورقم تعريفه ورمزه ورابطه الخاص.
+   اسم الكنيسة/الفعالية لا يُغيَّر من داخل التطبيق عند المستقبِل.
+   المستقبِل يدخل أسماء الأشخاص لديه (أمين صندوق/راعٍ/راعٍ مساعد) ويدير
+   حساباتهم ورموزهم، ويعدّل اسم أمين الصندوق من الإعدادات.
+   أمين الصندوق يسجّل ويعدّل ويحذف، والراعي والراعي المساعد اطلاع فقط.
+   بيانات كل كنيسة منفصلة تمامًا: صف سجل للمؤسس وصف مستقل لكل كنيسة. */
+const KEY='amin-alsunduq-churches-v1';
+const CTX_KEY='amin-alsunduq-churches-ctx';
+const FOUNDER_KEY='amin-alsunduq-churches-founder';
+const THEME_KEY='amin-alsunduq-churches-theme';
+const FOUNDER_NAME='صموئيل سمعان';
+const FOUNDER_PHONE='+963938092717';
+const APP_NAME='صندوق الكنيسة';
+const APP_VERSION=1; // بصمة الإصدار الظاهرة: تزداد واحدًا مع كل تحديث
+const APP_MARK='نحو خدمة أفضل · فكرة Samuel Samaan';
+function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d])+' · '+APP_MARK}
+function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
+
+/* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
+const APP_BUILD=1; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
+const APP_UPDATE_PENDING_KEY='amin-alsunduq-churches-pending-update';
+let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
+let appUpdatePromise=null;
+let appUpdateRegistration=null;
+let appUpdateReloading=false;
+function appUpdateButtonLabel(){
+ if(appUpdateState.phase==='checking')return 'جارٍ التحقق…';
+ if(appUpdateState.phase==='updating')return 'جارٍ التحديث…';
+ if(appUpdateState.phase==='available')return 'تحديث النسخة الآن';
+ if(appUpdateState.phase==='error')return 'إعادة محاولة التحديث';
+ return 'التحقق من التحديث';
+}
+function appUpdatePanelHTML(){
+ const busy=appUpdateState.phase==='checking'||appUpdateState.phase==='updating';
+ const checked=appUpdateState.checkedAt?`<span class="appUpdateChecked">آخر فحص: ${esc(appUpdateState.checkedAt)}</span>`:'';
+ return `<section class="appUpdatePanel" aria-label="تحديث التطبيق">
+  <div class="appUpdateText"><b>تحديث التطبيق</b>
+  <span>النسخة الحالية: ${versionStamp()}</span>
+  <span class="appUpdateStatus appUpdate-${appUpdateState.phase}" role="status" aria-live="polite">${esc(appUpdateState.message)}</span>${checked}</div>
+  <button class="primary appUpdateBtn" id="appUpdateBtn" ${busy?'disabled':''}>${appUpdateButtonLabel()}</button>
+ </section>`;
+}
+function setAppUpdateState(patch){
+ appUpdateState=Object.assign({},appUpdateState,patch);
+ if(typeof render==='function'&&document.getElementById('app'))render(true);
+}
+function bindAppUpdate(){
+ const btn=document.getElementById('appUpdateBtn');
+ if(!btn)return;
+ btn.onclick=()=>{
+  if(appUpdateState.phase==='available')applyAppUpdate();
+  else checkForAppUpdate(true);
+ };
+}
+function cleanAppUpdateUrl(){
+ try{
+  const url=new URL(location.href);
+  if(url.searchParams.has('appUpdated')){
+   url.searchParams.delete('appUpdated');
+   history.replaceState(null,'',url.pathname+(url.search?url.search:'')+url.hash);
+  }
+ }catch(e){}
+}
+function restoreAppUpdateMarker(){
+ cleanAppUpdateUrl();
+ try{
+  const raw=sessionStorage.getItem(APP_UPDATE_PENDING_KEY);
+  if(!raw)return;
+  sessionStorage.removeItem(APP_UPDATE_PENDING_KEY);
+  const pending=JSON.parse(raw);
+  if(pending&&Number(pending.targetBuild)>0&&APP_BUILD>=Number(pending.targetBuild)){
+   appUpdateState={phase:'updated',message:'تم تحديث النسخة إلى آخر إصدار ✓',remoteBuild:APP_BUILD,remoteStamp:versionStamp(),checkedAt:null,justUpdated:true};
+  }else if(pending&&Number(pending.targetBuild)>APP_BUILD){
+   appUpdateState={phase:'available',message:'لم يكتمل التحديث بعد. اضغط «تحديث النسخة الآن» لإكماله.',remoteBuild:Number(pending.targetBuild),remoteStamp:'',checkedAt:null,justUpdated:false};
+  }
+ }catch(e){}
+}
+restoreAppUpdateMarker();
+async function fetchLatestAppBuild(){
+ const indexUrl=new URL('index.html',location.href);
+ indexUrl.searchParams.set('app-update-check',String(Date.now()));
+ const res=await fetch(indexUrl.href,{cache:'no-store',credentials:'same-origin',headers:{'Cache-Control':'no-cache'}});
+ if(!res.ok)throw new Error('رد الخادم '+res.status);
+ const html=await res.text();
+ const match=html.match(/app\.js\?v=(\d+)/);
+ if(!match)throw new Error('لم يظهر رقم بناء النسخة المنشورة');
+ const build=parseInt(match[1],10);
+ let stamp='';
+ if(build>APP_BUILD){
+  try{
+   const appUrl=new URL('app.js',location.href);
+   appUrl.searchParams.set('v',String(build));
+   appUrl.searchParams.set('app-update-check',String(Date.now()));
+   const appRes=await fetch(appUrl.href,{cache:'no-store',credentials:'same-origin',headers:{'Cache-Control':'no-cache'}});
+   if(appRes.ok){
+    const js=await appRes.text();
+    const versionMatch=js.match(/const APP_VERSION\s*=\s*(\d+)/);
+    const markMatch=js.match(/const APP_MARK\s*=\s*'([^']+)'/);
+    if(versionMatch)stamp='الإصدار '+String(versionMatch[1]).replace(/\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d])+(markMatch?' · '+markMatch[1]:'');
+   }
+  }catch(e){}
+ }
+ return {build:build,stamp:stamp};
+}
+async function getAppUpdateRegistration(){
+ if(!('serviceWorker' in navigator))return null;
+ if(appUpdateRegistration)return appUpdateRegistration;
+ const reg=await navigator.serviceWorker.register('sw.js',{scope:'./',updateViaCache:'none'});
+ appUpdateRegistration=reg;
+ reg.addEventListener('updatefound',()=>{
+  const worker=reg.installing;
+  if(!worker)return;
+  worker.addEventListener('statechange',()=>{
+   if(worker.state==='installed'&&navigator.serviceWorker.controller&&appUpdateState.phase!=='updating'){
+    setAppUpdateState({phase:'available',message:'يوجد تحديث جديد جاهز. اضغط «تحديث النسخة الآن» لتطبيقه.'});
+   }
+  });
+ });
+ return reg;
+}
+function appUpdateCheckedTime(){
+ try{return new Date().toLocaleTimeString('ar',{hour:'2-digit',minute:'2-digit'})}catch(e){return ''}
+}
+async function checkForAppUpdate(manual){
+ if(appUpdatePromise)return appUpdatePromise;
+ appUpdatePromise=(async()=>{
+  setAppUpdateState({phase:'checking',message:appUpdateState.justUpdated?'تم تحديث النسخة إلى آخر إصدار ✓ — جارٍ التأكد أنه لا يوجد أحدث منه…':'جارٍ التحقق من آخر إصدار…'});
+  try{
+   const latest=await fetchLatestAppBuild();
+   let reg=null;
+   try{reg=await getAppUpdateRegistration();if(reg)await reg.update()}catch(e){}
+   const checkedAt=appUpdateCheckedTime();
+   if(latest.build>APP_BUILD||(reg&&reg.waiting)){
+    setAppUpdateState({phase:'available',remoteBuild:latest.build,remoteStamp:latest.stamp,checkedAt:checkedAt,justUpdated:false,
+     message:latest.stamp?'يوجد تحديث جديد: '+latest.stamp+'. اضغط «تحديث النسخة الآن» لتطبيقه.':'يوجد تحديث جديد جاهز. اضغط «تحديث النسخة الآن» لتطبيقه.'});
+   }else if(appUpdateState.justUpdated){
+    setAppUpdateState({phase:'updated',remoteBuild:latest.build,remoteStamp:versionStamp(),checkedAt:checkedAt,message:'تم تحديث النسخة إلى آخر إصدار ✓'});
+   }else{
+    setAppUpdateState({phase:'latest',remoteBuild:latest.build,remoteStamp:versionStamp(),checkedAt:checkedAt,message:'النسخة محدثة إلى آخر إصدار ✓'});
+   }
+  }catch(e){
+   const reason=(e&&e.message)?e.message:String(e);
+   setAppUpdateState({phase:'error',checkedAt:appUpdateCheckedTime(),message:'تعذّر التحقق من التحديث الآن. تحقق من الاتصال واضغط الزر للمحاولة مجددًا. ('+reason+')'});
+  }
+ })().finally(()=>{appUpdatePromise=null});
+ return appUpdatePromise;
+}
+function waitForAppWorker(reg,timeoutMs){
+ return new Promise(resolve=>{
+  if(!reg){resolve(false);return}
+  let done=false;
+  const finish=value=>{if(!done){done=true;resolve(value)}};
+  const timer=setTimeout(()=>finish(false),timeoutMs||8000);
+  const finishAndClear=value=>{clearTimeout(timer);finish(value)};
+  const watch=worker=>{
+   if(!worker)return false;
+   if(worker.state==='activated'){finishAndClear(true);return true}
+   worker.addEventListener('statechange',()=>{
+    if(worker.state==='activated')finishAndClear(true);
+    else if(worker.state==='installed'&&reg.waiting)reg.waiting.postMessage({type:'SKIP_WAITING'});
+    else if(worker.state==='redundant')finishAndClear(false);
+   });
+   return true;
+  };
+  if(reg.waiting){
+   reg.waiting.postMessage({type:'SKIP_WAITING'});
+   watch(reg.waiting);
+  }else if(reg.installing){
+   watch(reg.installing);
+  }else{
+   finishAndClear(true);
+  }
+  if('serviceWorker' in navigator){
+   navigator.serviceWorker.addEventListener('controllerchange',()=>finishAndClear(true),{once:true});
+  }
+ });
+}
+async function applyAppUpdate(){
+ if(appUpdateState.phase==='checking'||appUpdateState.phase==='updating')return;
+ setAppUpdateState({phase:'updating',message:'جارٍ تنزيل التحديث وتطبيقه… لا تغلق التطبيق.'});
+ try{
+  const latest=await fetchLatestAppBuild();
+  let reg=null;
+  try{reg=await getAppUpdateRegistration()}catch(e){}
+  if(latest.build<=APP_BUILD&&!(reg&&(reg.waiting||reg.installing))){
+   setAppUpdateState({phase:'latest',remoteBuild:latest.build,remoteStamp:versionStamp(),checkedAt:appUpdateCheckedTime(),message:'النسخة محدثة إلى آخر إصدار ✓'});
+   return;
+  }
+  try{
+   if(reg){await reg.update();await waitForAppWorker(reg,8000)}
+  }catch(e){/* إعادة التحميل برابط جديد قد تجلب النسخة المنشورة حتى لو تأخر عامل الخدمة */}
+  try{sessionStorage.setItem(APP_UPDATE_PENDING_KEY,JSON.stringify({targetBuild:Math.max(latest.build,APP_BUILD),at:Date.now()}))}catch(e){}
+  appUpdateReloading=true;
+  const url=new URL(location.href);
+  url.searchParams.set('appUpdated',String(Date.now()));
+  location.replace(url.href);
+ }catch(e){
+  const reason=(e&&e.message)?e.message:String(e);
+  setAppUpdateState({phase:'error',checkedAt:appUpdateCheckedTime(),message:'تعذّر تطبيق التحديث الآن. تحقق من الاتصال واضغط الزر للمحاولة مجددًا. ('+reason+')'});
+ }
+}
+function initAppUpdate(){
+ if('serviceWorker' in navigator){
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{
+   if(appUpdateReloading)return;
+   if(appUpdateState.phase!=='updating'&&appUpdateState.phase!=='checking')checkForAppUpdate(false);
+  });
+  getAppUpdateRegistration().catch(()=>{});
+ }
+ checkForAppUpdate(false);
+}
+/* المظهر: فاتح/غامق ولوحات ألوان، يُحفظ على الجهاز فقط */
+const PALETTES={navy:'كحلي وذهبي',olive:'زيتوني',burgundy:'عنابي',teal:'فيروزي',plum:'بنفسجي',slate:'رمادي أزرق',blackgold:'نور المذبح · أسود وذهبي',burgundywhite:'كرمة العهد · خمري غامق وأبيض'};
+function loadTheme(){try{const t=JSON.parse(localStorage.getItem(THEME_KEY)||'null');if(t&&(t.mode==='light'||t.mode==='dark')&&PALETTES[t.palette])return t}catch(e){}return {mode:'light',palette:'navy'}}
+let theme=loadTheme();
+function applyTheme(){document.documentElement.dataset.theme=theme.mode;document.documentElement.dataset.palette=theme.palette;try{localStorage.setItem(THEME_KEY,JSON.stringify(theme))}catch(e){}}
+function themeHTML(){return `<div class="card"><h3>المظهر والألوان</h3>
+<p class="note">اختيارك يُحفظ على هذا الجهاز.</p>
+<div class="row"><button class="small ${theme.mode==='light'?'themeSel':''}" id="themeLightBtn">☀ مظهر فاتح</button><button class="small ${theme.mode==='dark'?'themeSel':''}" id="themeDarkBtn">☾ مظهر غامق</button></div>
+<h3>لوحة الألوان</h3><div class="paletteGrid">${Object.keys(PALETTES).map(k=>`<button class="paletteBtn pal-${k} ${theme.palette===k?'themeSel':''}" data-palette="${k}"><span class="palSwatch"></span>${PALETTES[k]}${theme.palette===k?' ✓':''}</button>`).join('')}</div></div>`}
+function bindTheme(){
+ const l=document.getElementById('themeLightBtn'),d=document.getElementById('themeDarkBtn');
+ if(l)l.onclick=()=>{theme.mode='light';applyTheme();render(true);toast('صار المظهر فاتحًا، وحُفظ على هذا الجهاز.')};
+ if(d)d.onclick=()=>{theme.mode='dark';applyTheme();render(true);toast('صار المظهر غامقًا، وحُفظ على هذا الجهاز.')};
+ document.querySelectorAll('[data-palette]').forEach(b=>b.onclick=()=>{theme.palette=b.dataset.palette;applyTheme();render(true);toast('طُبّقت لوحة «'+PALETTES[theme.palette]+'» وحُفظت على هذا الجهاز.')});
+}
+applyTheme();
+
+/* ---------- المزامنة عبر Supabase app_state ---------- */
+const SB_URL='https://ucswynbqdrugqgumtgrr.supabase.co';
+const SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVjc3d5bmJxZHJ1Z3FndW10Z3JyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg0NjE1NzIsImV4cCI6MjExNDAzNzU3Mn0.ERFtZsNO4AD-8KttgETq3PsefvR33DeHHguaPqN3mAI';
+const REGISTRY_ROW='fund-churches-registry'; // صف سجل المؤسس والكنائس
+let churchCtx=null;try{churchCtx=JSON.parse(localStorage.getItem(CTX_KEY)||'null')}catch(e){}
+let ROW_ID=churchCtx&&churchCtx.churchId?'fund-church-'+churchCtx.churchId:null; // صف بيانات كل كنيسة منفصل تمامًا
+let registry=null; // {founder:{name,code,pin,_u},churches:[...],deletedChurches:[]}
+let registryLoaded=false;
+let founderSession=false;try{founderSession=localStorage.getItem(FOUNDER_KEY)==='1'}catch(e){}
+let showShareAppForm=false; // خيار «مشاركة التطبيق» عند المؤسس وحده
+let editChurchId=null;
+function normalizeChurchSlug(v){return String(v||'').trim().toLowerCase().replace(/[^a-z0-9-]/g,'-').replace(/-+/g,'-').replace(/^-|-$/g,'').slice(0,40)}
+function validChurchSlug(v){return /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])?$/.test(v||'')}
+function churchSlug(c){return normalizeChurchSlug(c&&(c.linkSlug||c.churchCode||c.id))}
+let linkChurchSlug='';try{linkChurchSlug=normalizeChurchSlug(new URLSearchParams(location.search).get('church'))}catch(e){}
+let linkChurch=null;
+let linkChurchState=linkChurchSlug?'loading':'none'; // none|loading|found|invalid|error
+function appBasePath(){
+ const p=location.pathname;
+ return p.endsWith('/')?p:p.slice(0,p.lastIndexOf('/')+1);
+}
+function appLink(){return location.origin+appBasePath()}
+function churchLink(c){const slug=typeof c==='string'?normalizeChurchSlug(c):churchSlug(c);return appLink()+(slug?'?church='+encodeURIComponent(slug):'')}
+function currentChurchLink(){
+ if(linkChurch)return churchLink(linkChurch);
+ if(churchCtx&&(churchCtx.linkSlug||churchCtx.churchCode))return churchLink(churchCtx.linkSlug||churchCtx.churchCode);
+ if(linkChurchSlug)return churchLink(linkChurchSlug);
+ return appLink();
+}
+function normalizePersonName(v){return String(v||'').trim().replace(/[\u064B-\u065F\u0670\u0640]/g,'').replace(/[إأآ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/\s+/g,' ')}
+let dynamicManifestUrl='';
+function applyChurchIdentity(c){
+ const name=c&&c.churchName?c.churchName:'';
+ document.title=name?APP_NAME+' — '+name:APP_NAME;
+ let meta=document.querySelector('meta[name="apple-mobile-web-app-title"]');
+ if(!meta){meta=document.createElement('meta');meta.name='apple-mobile-web-app-title';document.head.appendChild(meta)}
+ meta.content=name||APP_NAME;
+ const link=document.querySelector('link[rel="manifest"]');
+ if(!link)return;
+ if(!name){link.href='manifest.webmanifest';return}
+ // مانيفست خاص بالكنيسة/الفعالية حتى يظهر اسمها عند التثبيت ويبدأ التطبيق من رابطها الخاص
+ const base=appBasePath();
+ const manifest={name:APP_NAME+' — '+name,short_name:name,lang:'ar',dir:'rtl',id:churchLink(c),start_url:churchLink(c),scope:location.origin+base,display:'standalone',background_color:'#0b2440',theme_color:'#0b2440',description:APP_MARK+' — '+name,
+ icons:[96,144,192,384,512].map(n=>({src:location.origin+base+'icons/icon-'+n+'.png',sizes:n+'x'+n,type:'image/png',purpose:'any'})).concat([{src:location.origin+base+'icons/maskable-512.png',sizes:'512x512',type:'image/png',purpose:'maskable'}])};
+ try{
+  const url=URL.createObjectURL(new Blob([JSON.stringify(manifest)],{type:'application/manifest+json'}));
+  if(dynamicManifestUrl)URL.revokeObjectURL(dynamicManifestUrl);
+  dynamicManifestUrl=url;link.href=url;
+ }catch(e){/* يبقى المانيفست العام عند تعذر إنشاء الخاص */}
+}
+function resolveLinkChurch(){
+ if(!linkChurchSlug){linkChurch=null;linkChurchState='none';return null}
+ if(!registry){linkChurchState='loading';return null}
+ linkChurch=registry.churches.find(c=>churchSlug(c)===linkChurchSlug)||null;
+ linkChurchState=linkChurch?'found':'invalid';
+ if(linkChurch)applyChurchIdentity(linkChurch);
+ return linkChurch;
+}
+function sbHeaders(extra){return Object.assign({'apikey':SB_KEY,'Authorization':'Bearer '+SB_KEY,'Content-Type':'application/json'},extra||{})}
+function nowISO(){return new Date().toISOString()}
+function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,10)}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function pullRow(id){
+ try{
+  const r=await fetch(SB_URL+'/rest/v1/app_state?id=eq.'+encodeURIComponent(id)+'&select=data',{headers:sbHeaders()});
+  if(!r.ok)return {ok:false,data:null};
+  const rows=await r.json();
+  return {ok:true,data:rows.length?rows[0].data:null};
+ }catch(e){return {ok:false,data:null}}
+}
+async function pushRow(id,data){
+ try{
+  const r=await fetch(SB_URL+'/rest/v1/app_state',{method:'POST',headers:sbHeaders({'Prefer':'resolution=merge-duplicates'}),body:JSON.stringify({id:id,data:data,updated_at:nowISO()})});
+  return r.ok;
+ }catch(e){return false}
+}
+function normalizeRegistry(r){
+ const out=(r&&typeof r==='object')?r:{};
+ if(!out.founder||typeof out.founder!=='object')out.founder=null;
+ if(!Array.isArray(out.churches))out.churches=[];
+ out.churches=out.churches.filter(c=>c&&c.id&&c.code&&c.pin).map(c=>Object.assign({churchName:'',pastorName:'',churchCode:'',linkSlug:'',active:true,createdAt:null,_u:null},c));
+ const usedSlugs=new Set();
+ out.churches.forEach(c=>{let slug=normalizeChurchSlug(c.linkSlug||c.churchCode||c.id);if(!validChurchSlug(slug)||usedSlugs.has(slug))slug=normalizeChurchSlug((c.churchCode||c.id)+'-'+c.id);c.linkSlug=slug;usedSlugs.add(slug)});
+ if(!Array.isArray(out.deletedChurches))out.deletedChurches=[];
+ return out;
+}
+async function loadRegistry(){
+ const pulled=await pullRow(REGISTRY_ROW);
+ if(!pulled.ok){if(linkChurchSlug&&!linkChurch)linkChurchState='error';return pulled}
+ registry=normalizeRegistry(pulled.data);
+ registryLoaded=true;
+ resolveLinkChurch();
+ return {ok:true,data:registry};
+}
+async function saveRegistry(){
+ if(!registry)return false;
+ return pushRow(REGISTRY_ROW,registry);
+}
+function findChurchByOwner(code,pin){return registry?registry.churches.find(c=>c.code===code&&c.pin===pin):null}
+function findChurchByCode(churchCode){return registry?registry.churches.find(c=>c.churchCode===churchCode):null}
+
+/* ---------- بيانات الصندوق ---------- */
+const INCOME_CATS=['عطاء الأحد','تقدمات','عشور','مساعدات','تبرعات خاصة','إيجارات','غيره'];
+const EXPENSE_CATS=['كهرباء وماء','صيانة','مساعدات محتاجين','ضيافة','رواتب وبدلات','قرطاسية','مواصلات','خدمات وأنشطة','غيره'];
+const CURRENCIES={SYP:{label:'ليرة سورية',symbol:'ل.س'},USD:{label:'دولار',symbol:'$'},EUR:{label:'يورو',symbol:'€'}};
+const ROLES={treasurer:'أمين الصندوق',pastor:'راعٍ',assistant:'راعٍ مساعد'};
+const MONTHS_AR=['كانون الثاني','شباط','آذار','نيسان','أيار','حزيران','تموز','آب','أيلول','تشرين الأول','تشرين الثاني','كانون الأول'];
+function seed(){return {owner:null,accounts:[],deletedAccounts:[],transactions:[],deletedTransactions:[],debts:[],deletedDebts:[],
+ settings:{churchName:'',treasurerName:'',usdBuy:0,usdSell:0,eurRate:0,_u:null},session:null,_rev:0}}
+function todayStr(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
+function currentMonth(){return todayStr().slice(0,7)}
+function validMonth(m){return /^\d{4}-(0[1-9]|1[0-2])$/.test(m||'')}
+function validDate(d){
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(d||''))return false;
+ const[y,m,dd]=d.split('-').map(Number);
+ const dt=new Date(y,m-1,dd);
+ return dt.getFullYear()===y&&dt.getMonth()===m-1&&dt.getDate()===dd;
+}
+function monthLabel(month){if(!validMonth(month))return month||'';const[y,m]=month.split('-').map(Number);return MONTHS_AR[m-1]+' '+y}
+function dateLabel(d){if(!validDate(d))return d||'—';const[y,m,dd]=d.split('-').map(Number);return dd+' '+MONTHS_AR[m-1]+' '+y}
+function fmtNum(n){
+ const v=Math.round((Number(n)||0)*100)/100;
+ try{return v.toLocaleString('en-US',{maximumFractionDigits:2})}catch(e){return String(v)}
+}
+function fmtMoney(amount,currency){
+ const c=CURRENCIES[currency]||CURRENCIES.SYP;
+ return fmtNum(amount)+' '+c.symbol;
+}
+function parseAmount(v){
+ const s=String(v==null?'':v)
+  .replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+  .replace(/[۰-۹]/g,d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+  .replace(/٫/g,'.').replace(/[,\s٬]/g,'');
+ const n=Number(s);
+ return isFinite(n)?n:NaN;
+}
+function normalize(d){
+ const base=seed();const out=Object.assign(base,(d&&typeof d==='object')?d:{});
+ if(out.owner&&typeof out.owner!=='object')out.owner=null;
+ if(!Array.isArray(out.accounts))out.accounts=[];
+ out.accounts=out.accounts.filter(x=>x&&x.id&&x.name&&x.code&&x.pin).map(x=>Object.assign({role:'pastor',active:true,joinedAt:null,lastLogin:null,_u:null},x,
+  {role:ROLES[x.role]?x.role:'pastor',active:x.active!==false}));
+ ['deletedAccounts','deletedTransactions','deletedDebts'].forEach(k=>{if(!Array.isArray(out[k]))out[k]=[]});
+ if(!Array.isArray(out.transactions))out.transactions=[];
+ out.transactions=out.transactions.filter(t=>t&&t.id&&(t.type==='income'||t.type==='expense')&&isFinite(Number(t.amount)))
+  .map(t=>({id:String(t.id),type:t.type,category:String(t.category||'غيره'),amount:Math.abs(Number(t.amount)),
+   currency:CURRENCIES[t.currency]?t.currency:'SYP',date:validDate(t.date)?t.date:todayStr(),
+   note:String(t.note||''),person:String(t.person||''),createdByName:String(t.createdByName||''),
+   createdAt:t.createdAt||null,_u:t._u||t.createdAt||null}));
+ if(!Array.isArray(out.debts))out.debts=[];
+ out.debts=out.debts.filter(x=>x&&x.id&&(x.direction==='toChurch'||x.direction==='byChurch')&&isFinite(Number(x.amount)))
+  .map(x=>({id:String(x.id),direction:x.direction,person:String(x.person||''),amount:Math.abs(Number(x.amount)),
+   currency:CURRENCIES[x.currency]?x.currency:'SYP',date:validDate(x.date)?x.date:todayStr(),
+   dueDate:validDate(x.dueDate)?x.dueDate:'',note:String(x.note||''),
+   payments:(Array.isArray(x.payments)?x.payments:[]).filter(p=>p&&p.id&&isFinite(Number(p.amount)))
+    .map(p=>({id:String(p.id),amount:Math.abs(Number(p.amount)),date:validDate(p.date)?p.date:todayStr(),note:String(p.note||''),_u:p._u||null})),
+   deletedPayments:(Array.isArray(x.deletedPayments)?x.deletedPayments:[]).filter(p=>p&&p.id),
+   createdAt:x.createdAt||null,_u:x._u||x.createdAt||null}));
+ if(!out.settings||typeof out.settings!=='object')out.settings=base.settings;
+ out.settings.churchName=out.settings.churchName||'';
+ out.settings.treasurerName=out.settings.treasurerName||'';
+ out.settings.usdBuy=Number(out.settings.usdBuy)||0;
+ out.settings.usdSell=Number(out.settings.usdSell)||0;
+ out.settings.eurRate=Number(out.settings.eurRate)||0;
+ if(typeof out._rev!=='number')out._rev=0;
+ return out;
+}
+function load(){try{const raw=localStorage.getItem(KEY);return raw?normalize(JSON.parse(raw)):null}catch(e){return null}}
+let db=load()||seed();
+// جلسة محفوظة لا تخص رابط الكنيسة المفتوح الآن لا تُستعمل أبدًا
+if(linkChurchSlug&&(!churchCtx||normalizeChurchSlug(churchCtx.linkSlug)!==linkChurchSlug)){
+ churchCtx=null;ROW_ID=null;db=seed();
+ try{localStorage.removeItem(CTX_KEY);localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}
+}
+if(!churchCtx&&db.session){db.session=null}
+let stack=[{screen:'home'}];
+let installPrompt=null;
+let authGate=null; // null=بوابة | 'founder' | 'owner' | 'account'
+let authError='';
+function setAuthError(msg){authError=msg;const e=document.getElementById('authErr');if(e)e.textContent=msg}
+const busyActions=new Set();
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;render(true)});
+function persist(){try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}}
+/* اسم الكنيسة/الفعالية من سجل المؤسس حصرًا، ولا يوجد أي حقل لتغييره عند المستقبِل */
+function churchName(){
+ return (linkChurch&&linkChurch.churchName)||(churchCtx&&churchCtx.churchName)||(db.settings&&db.settings.churchName)||APP_NAME;
+}
+function treasurerName(){
+ if(db.settings&&db.settings.treasurerName)return db.settings.treasurerName;
+ const t=db.accounts.find(a=>a.role==='treasurer'&&a.active);
+ return t?t.name:'';
+}
+async function openChurch(church){
+ linkChurch=church;linkChurchSlug=churchSlug(church);linkChurchState='found';
+ churchCtx={churchId:church.id,churchCode:church.churchCode,linkSlug:linkChurchSlug,churchName:church.churchName,pastorName:church.pastorName};
+ try{localStorage.setItem(CTX_KEY,JSON.stringify(churchCtx))}catch(e){}
+ try{history.replaceState(null,'',churchLink(church))}catch(e){}
+ applyChurchIdentity(church);
+ ROW_ID='fund-church-'+church.id;
+ const pulled=await pullRow(ROW_ID);
+ if(!pulled.ok)return false;
+ db=pulled.data?normalize(pulled.data):seed();
+ const now=nowISO();
+ // هوية الكنيسة/الفعالية والمستقبِل من سجل المؤسس وحده
+ db.settings.churchName=church.churchName;
+ if(!db.owner)db.owner={name:church.pastorName,code:church.code,pin:church.pin,joinedAt:now,lastLogin:null,_u:now};
+ else{db.owner.name=church.pastorName;db.owner.code=church.code;db.owner.pin=church.pin}
+ db.session=null;persist();
+ return true;
+}
+function closeChurch(){
+ if(!linkChurch&&churchCtx&&churchCtx.churchName)
+  linkChurch={id:churchCtx.churchId,churchCode:churchCtx.churchCode,linkSlug:churchCtx.linkSlug,churchName:churchCtx.churchName,pastorName:churchCtx.pastorName,active:true};
+ if(linkChurch){linkChurchSlug=churchSlug(linkChurch);linkChurchState='found';applyChurchIdentity(linkChurch)}
+ churchCtx=null;ROW_ID=null;
+ try{localStorage.removeItem(CTX_KEY)}catch(e){}
+ db=seed();db.session=null;persist();
+}
+/* تعديل المؤسس أو إيقافه أو حذفه ينعكس على الجلسة المفتوحة عند المستقبِل والحسابات */
+async function refreshChurchFromRegistry(){
+ if(!churchCtx||!churchCtx.churchId)return true;
+ const loaded=await loadRegistry();
+ if(!loaded.ok)return true; // بلا اتصال تبقى الجلسة كما هي حتى يعود
+ const church=registry.churches.find(c=>c.id===churchCtx.churchId);
+ if(!church||!church.active){
+  linkChurch=church||null;
+  linkChurchSlug=church?churchSlug(church):linkChurchSlug;
+  linkChurchState='invalid';
+  churchCtx=null;ROW_ID=null;
+  try{localStorage.removeItem(CTX_KEY)}catch(e){}
+  db=seed();db.session=null;persist();
+  authGate=null;stack=[{screen:'home'}];render();
+  toast(church?'أوقف الأخ صموئيل سمعان هذه الكنيسة أو الفعالية حاليًا. تواصل معه على '+FOUNDER_PHONE:'حذف الأخ صموئيل سمعان هذه الكنيسة أو الفعالية من السجل. تواصل معه على '+FOUNDER_PHONE,'err');
+  return false;
+ }
+ const changed=churchCtx.churchName!==church.churchName||churchCtx.pastorName!==church.pastorName||
+  churchCtx.churchCode!==church.churchCode||churchCtx.linkSlug!==churchSlug(church)||
+  (db.owner&&(db.owner.name!==church.pastorName||db.owner.code!==church.code||db.owner.pin!==church.pin))||
+  db.settings.churchName!==church.churchName;
+ linkChurch=church;linkChurchSlug=churchSlug(church);linkChurchState='found';
+ churchCtx={churchId:church.id,churchCode:church.churchCode,linkSlug:linkChurchSlug,churchName:church.churchName,pastorName:church.pastorName};
+ try{localStorage.setItem(CTX_KEY,JSON.stringify(churchCtx))}catch(e){}
+ db.settings.churchName=church.churchName;
+ if(db.owner){db.owner.name=church.pastorName;db.owner.code=church.code;db.owner.pin=church.pin}
+ persist();applyChurchIdentity(church);
+ if(changed){
+  try{history.replaceState(null,'',churchLink(church))}catch(e){}
+  render(true);
+ }
+ return true;
+}
+/* ---------- الدمج والمزامنة ---------- */
+async function pullRemote(){
+ if(!ROW_ID)return {ok:false,data:null};
+ try{
+  const r=await fetch(SB_URL+'/rest/v1/app_state?id=eq.'+encodeURIComponent(ROW_ID)+'&select=data',{headers:sbHeaders()});
+  if(!r.ok)return {ok:false,data:null};
+  const rows=await r.json();
+  return {ok:true,data:rows.length?normalize(rows[0].data):null};
+ }catch(e){return {ok:false,data:null}}
+}
+function mergeTombstones(a,b){
+ const map={};
+ (a||[]).concat(b||[]).forEach(t=>{if(t&&t.id&&(!map[t.id]||new Date(t.at)>new Date(map[t.id].at)))map[t.id]=t});
+ return Object.values(map);
+}
+function mergeEntities(remoteList,localList,tombstones){
+ const map={};
+ (remoteList||[]).forEach(x=>map[x.id]=x);
+ (localList||[]).forEach(x=>{
+  const r=map[x.id];
+  if(!r||new Date(x._u||0)>new Date(r._u||0))map[x.id]=x;
+ });
+ return Object.values(map).filter(x=>{
+  const tomb=(tombstones||[]).find(t=>t.id===x.id);
+  return !tomb||new Date(x._u||0)>new Date(tomb.at);
+ });
+}
+function mergeDebts(remoteList,localList,tombstones){
+ const map={};
+ (remoteList||[]).forEach(x=>map[x.id]=x);
+ (localList||[]).forEach(x=>{
+  const r=map[x.id];
+  if(!r){map[x.id]=x;return}
+  const winner=(new Date(x._u||0)>new Date(r._u||0))?x:r;
+  const deletedPayments=mergeTombstones(r.deletedPayments,x.deletedPayments);
+  const payments=mergeEntities(r.payments,x.payments,deletedPayments);
+  map[x.id]=Object.assign({},winner,{payments:payments,deletedPayments:deletedPayments});
+ });
+ return Object.values(map).filter(x=>{
+  const tomb=(tombstones||[]).find(t=>t.id===x.id);
+  return !tomb||new Date(x._u||0)>new Date(tomb.at);
+ });
+}
+function mergeInto(remote){
+ if(!remote)return;
+ const session=db.session;
+ const local=db;
+ const out=normalize(remote);
+ if(local.owner&&out.owner){
+  const winner=(new Date(local.owner._u||0)>new Date(out.owner._u||0))?local.owner:out.owner;
+  out.owner=Object.assign({},winner,{lastLogin:(local.owner.lastLogin&&out.owner.lastLogin)?(new Date(local.owner.lastLogin)>new Date(out.owner.lastLogin)?local.owner.lastLogin:out.owner.lastLogin):(local.owner.lastLogin||out.owner.lastLogin)});
+ }else if(local.owner&&!out.owner){out.owner=local.owner}
+ out.deletedAccounts=mergeTombstones(out.deletedAccounts,local.deletedAccounts);
+ out.accounts=mergeEntities(out.accounts,local.accounts,out.deletedAccounts);
+ out.deletedTransactions=mergeTombstones(out.deletedTransactions,local.deletedTransactions);
+ out.transactions=mergeEntities(out.transactions,local.transactions,out.deletedTransactions);
+ out.deletedDebts=mergeTombstones(out.deletedDebts,local.deletedDebts);
+ out.debts=mergeDebts(out.debts,local.debts,out.deletedDebts);
+ if(local.settings&&(!out.settings||new Date(local.settings._u||0)>new Date(out.settings._u||0)))out.settings=local.settings;
+ // اسم الكنيسة/الفعالية يبقى من سجل المؤسس مهما جاء في أي نسخة
+ out.settings.churchName=(linkChurch&&linkChurch.churchName)||(churchCtx&&churchCtx.churchName)||out.settings.churchName||'';
+ if(out.owner&&linkChurch){out.owner.name=linkChurch.pastorName;out.owner.code=linkChurch.code;out.owner.pin=linkChurch.pin}
+ out.session=session;
+ out._rev=Math.max(local._rev||0,out._rev||0);
+ db=normalize(out);db.session=session;
+ persist();
+}
+let dirty=false,pushPending=false,retryDelay=3000;
+async function pushRemote(skipPull){
+ if(!ROW_ID||pushPending)return false;
+ pushPending=true;
+ try{
+  if(!skipPull){
+   const pulled=await pullRemote();
+   if(!pulled.ok)throw new Error('pull failed');
+   if(pulled.data)mergeInto(pulled.data);
+  }
+  const data=Object.assign({},db);delete data.session;
+  const r=await fetch(SB_URL+'/rest/v1/app_state',{method:'POST',headers:sbHeaders({'Prefer':'resolution=merge-duplicates'}),body:JSON.stringify({id:ROW_ID,data:data,updated_at:nowISO()})});
+  if(!r.ok)throw new Error('push '+r.status);
+  dirty=false;retryDelay=3000;persist();return true;
+ }catch(e){dirty=true;return false}
+ finally{
+  pushPending=false;
+  if(dirty){const d=retryDelay;retryDelay=Math.min(retryDelay*2,30000);setTimeout(()=>{if(dirty)pushRemote()},d)}
+ }
+}
+function save(skipPull){db._rev=(db._rev||0)+1;dirty=true;persist();return pushRemote(skipPull)}
+async function syncFromRemote(){
+ if(pushPending||!ROW_ID)return {ok:false};
+ const pulled=await pullRemote();
+ if(!pulled.ok)return pulled;
+ if(pulled.data)mergeInto(pulled.data);
+ else if(db.owner||db.accounts.length){dirty=true;pushRemote(true)}
+ if(dirty&&!pushPending)pushRemote();
+ const ae=document.activeElement;
+ if(!(ae&&ae.tagName==='SELECT'))render(true);
+ return pulled;
+}
+/* ---------- الحسابات والصلاحيات ---------- */
+function me(){
+ if(!db.session)return null;
+ if(db.session.type==='owner'){
+  if(!db.owner)return null;
+  if(db.session.pin!==undefined&&db.session.pin!==db.owner.pin)return null;
+  return Object.assign({},db.owner,{role:'owner'});
+ }
+ const a=db.accounts.find(x=>x.id===db.session.id);
+ if(!a||!a.active)return null;
+ if(db.session.pin!==undefined&&db.session.pin!==a.pin)return null;
+ return a;
+}
+function myRole(){const m=me();return m?m.role:null}
+function isOwner(){return myRole()==='owner'}
+function canEditFinance(){const r=myRole();return r==='owner'||r==='treasurer'}
+function canManageAccounts(){return isOwner()}
+function roleLabel(role){return role==='owner'?'المستقبِل (راعي الكنيسة/صاحب الفعالية)':(ROLES[role]||role||'')}
+function nav(screen,params){stack.push(Object.assign({screen:screen},params||{}));render()}
+function back(){if(stack.length>1)stack.pop();render()}
+function goTab(screen){stack=[{screen:screen}];syncFromRemote();render()}
+/* ---------- حسابات الصندوق ---------- */
+let filters={period:'month',month:currentMonth(),from:todayStr().slice(0,8)+'01',to:todayStr(),search:'',type:'all',category:'all',currency:'all'};
+function inPeriod(date){
+ if(filters.period==='all')return true;
+ if(filters.period==='month')return validMonth(filters.month)&&String(date||'').slice(0,7)===filters.month;
+ if(filters.period==='custom'){
+  if(filters.from&&date<filters.from)return false;
+  if(filters.to&&date>filters.to)return false;
+  return true;
+ }
+ return true;
+}
+function periodLabel(){
+ if(filters.period==='all')return 'كل الفترات';
+ if(filters.period==='month')return monthLabel(filters.month);
+ return 'من '+dateLabel(filters.from)+' إلى '+dateLabel(filters.to);
+}
+function filteredTransactions(){
+ const q=filters.search.trim().toLowerCase();
+ return db.transactions.filter(t=>{
+  if(!inPeriod(t.date))return false;
+  if(filters.type!=='all'&&t.type!==filters.type)return false;
+  if(filters.category!=='all'&&t.category!==filters.category)return false;
+  if(filters.currency!=='all'&&t.currency!==filters.currency)return false;
+  if(q){
+   const hay=(t.category+' '+t.note+' '+t.person+' '+t.date+' '+fmtNum(t.amount)).toLowerCase();
+   if(!hay.includes(q))return false;
+  }
+  return true;
+ }).sort((a,b)=>a.date===b.date?String(b.createdAt||'').localeCompare(String(a.createdAt||'')):b.date.localeCompare(a.date));
+}
+function totalsByCurrency(list){
+ const out={};
+ Object.keys(CURRENCIES).forEach(c=>out[c]={income:0,expense:0,net:0});
+ (list||[]).forEach(t=>{
+  if(!out[t.currency])out[t.currency]={income:0,expense:0,net:0};
+  if(t.type==='income'){out[t.currency].income+=t.amount;out[t.currency].net+=t.amount}
+  else{out[t.currency].expense+=t.amount;out[t.currency].net-=t.amount}
+ });
+ return out;
+}
+function currentTotals(){return totalsByCurrency(db.transactions)}
+function unifiedNet(totals){
+ // الصافي الموحّد بالليرة: الدولار الموجود يُقيَّم بسعر الشراء (بيع ما عندك)،
+ // والعجز بالدولار يُقيَّم بسعر المبيع (شراء ما ينقصك). اليورو بسعره اليدوي.
+ const s=db.settings;
+ const usd=totals.USD?totals.USD.net:0;
+ const eur=totals.EUR?totals.EUR.net:0;
+ const missing=[];
+ let total=totals.SYP?totals.SYP.net:0;
+ if(usd>0){if(s.usdBuy>0)total+=usd*s.usdBuy;else missing.push('سعر شراء الدولار')}
+ else if(usd<0){if(s.usdSell>0)total+=usd*s.usdSell;else missing.push('سعر مبيع الدولار')}
+ if(eur!==0){if(s.eurRate>0)total+=eur*s.eurRate;else missing.push('سعر اليورو')}
+ return {total:total,missing:missing,
+  usdApprox:(s.usdSell>0&&!missing.length)?total/s.usdSell:null};
+}
+function debtPaid(d){return (d.payments||[]).reduce((s,p)=>s+p.amount,0)}
+function debtRemaining(d){return Math.round((d.amount-debtPaid(d))*100)/100}
+function debtStatus(d){
+ const rem=debtRemaining(d);
+ if(rem<=0)return {key:'paid',label:'مسدّد ✓',cls:'green'};
+ if(!d.dueDate)return {key:'open',label:'قائم',cls:'gray'};
+ const today=todayStr();
+ if(d.dueDate<today)return {key:'overdue',label:'متأخر — استحق '+dateLabel(d.dueDate),cls:'red'};
+ const days=Math.round((new Date(d.dueDate+'T12:00:00')-new Date(today+'T12:00:00'))/86400000);
+ if(days===0)return {key:'soon',label:'يستحق اليوم',cls:'gold'};
+ if(days<=7)return {key:'soon',label:'قرب الاستحقاق — بعد '+days+(days===1?' يوم':' أيام'),cls:'gold'};
+ return {key:'open',label:'يستحق '+dateLabel(d.dueDate),cls:'gray'};
+}
+function debtAlerts(){
+ return db.debts.filter(d=>{const s=debtStatus(d);return s.key==='overdue'||s.key==='soon'})
+  .sort((a,b)=>(a.dueDate||'9999').localeCompare(b.dueDate||'9999'));
+}
+
+/* ---------- واجهة مساعدة ---------- */
+function toast(text,type){
+ let t=document.getElementById('toast');
+ if(!t){t=document.createElement('div');t.id='toast';t.setAttribute('role','status');t.setAttribute('aria-live','polite');document.body.appendChild(t)}
+ t.textContent=text;t.className='toast show '+(type||'ok');
+ clearTimeout(t._h);t._h=setTimeout(()=>{t.className='toast'},3500);
+}
+function setBusy(btn,busy,label){
+ if(!btn)return;
+ if(busy){if(!btn.dataset.label)btn.dataset.label=btn.textContent;btn.disabled=true;btn.textContent=label||'جارٍ الحفظ…'}
+ else{btn.disabled=false;if(btn.dataset.label){btn.textContent=btn.dataset.label;delete btn.dataset.label}}
+}
+async function saveAndReport(btn,okText){
+ setBusy(btn,true);
+ const ok=await save();
+ setBusy(btn,false);
+ toast(ok?okText:'حُفظ على الجهاز، وستتم المزامنة عند عودة الاتصال.',ok?'ok':'warn');
+ return ok;
+}
+async function guard(key,btn,fn){
+ if(busyActions.has(key))return;
+ busyActions.add(key);setBusy(btn,true);
+ try{await fn()}finally{busyActions.delete(key);setBusy(btn,false)}
+}
+async function copyText(text,okMsg){
+ try{
+  if(navigator.clipboard&&navigator.clipboard.writeText)await navigator.clipboard.writeText(text);
+  else{const ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.focus();ta.select();const ok=document.execCommand&&document.execCommand('copy');ta.remove();if(!ok)throw new Error('copy')}
+  toast(okMsg);return true;
+ }catch(e){toast('تعذّر النسخ التلقائي. انسخ البيانات يدويًا.','err');return false}
+}
+function logoHTML(size,cls){return `<img class="churchLogo ${cls||''}" src="icons/icon-512.png" width="${size}" height="${size}" alt="صليب">`}
+function captureInputs(){
+ const vals={};
+ document.querySelectorAll('#app input[id],#app select[id],#app textarea[id]').forEach(el=>{if(el.type!=='file')vals[el.id]=el.value});
+ if(vals.pCode&&!vals.loginCode)vals.loginCode=vals.pCode;
+ if(vals.pPin&&!vals.loginPin)vals.loginPin=vals.pPin;
+ const app=document.getElementById('app');
+ const ae=document.activeElement;
+ const focus=(ae&&ae.id&&app&&app.contains(ae))
+  ?{id:ae.id,start:typeof ae.selectionStart==='number'?ae.selectionStart:null,end:typeof ae.selectionEnd==='number'?ae.selectionEnd:null}:null;
+ return {vals:vals,focus:focus};
+}
+function restoreInputs(saved){
+ if(!saved)return;
+ const vals=saved.vals;
+ document.querySelectorAll('#app input[id],#app select[id],#app textarea[id]').forEach(el=>{
+  if(el.type!=='file'&&vals[el.id]!==undefined&&vals[el.id]!==''){try{el.value=vals[el.id]}catch(e){}}
+ });
+ if(saved.focus){
+  const el=document.getElementById(saved.focus.id);
+  if(el&&document.activeElement!==el){
+   el.focus({preventScroll:true});
+   if(saved.focus.start!==null&&el.setSelectionRange){try{el.setSelectionRange(saved.focus.start,saved.focus.end)}catch(e){}}
+  }
+ }
+}
+/* ---------- الرسم ---------- */
+function render(preserve){
+ const savedInputs=preserve?captureInputs():null;
+ const app=document.getElementById('app');const top=document.getElementById('topbar');const navEl=document.getElementById('bottomnav');
+ if(!app||!top||!navEl)return;
+ const m=me();
+ if(founderSession&&!m&&!linkChurchSlug){
+  top.innerHTML=`<div class="brand">${logoHTML(76,'headerLogo')}<div><div class="title">${APP_NAME}</div><div class="sub">المؤسس: الأخ ${FOUNDER_NAME}</div><div class="versionStamp">${versionStamp()}</div></div></div>`;
+  navEl.innerHTML='';
+  app.innerHTML=appUpdatePanelHTML()+founderHTML()+versionFooterHTML();
+  bindFounder();bindAppUpdate();restoreInputs(savedInputs);return;
+ }
+ if(!m){
+  if(db.session){db.session=null;persist()}
+  top.innerHTML='';navEl.innerHTML='';
+  app.innerHTML=(!authGate?gateHTML():authGate==='founder'?(registryLoaded&&registry&&!registry.founder?setupHTML():loginHTML('founder')):loginHTML(authGate))+appUpdatePanelHTML()+versionFooterHTML();
+  bindAuth();bindAppUpdate();restoreInputs(savedInputs);return;
+ }
+ const cur=stack[stack.length-1];
+ const tn=treasurerName();
+ top.innerHTML=`<div class="brand">${logoHTML(76,'headerLogo')}<div><div class="title">${APP_NAME}</div><div class="sub">${esc(churchName())}${tn?' · أمين الصندوق: '+esc(tn):''}</div><div class="versionStamp">${versionStamp()}</div></div></div><div class="who"><div>${esc(m.name)}</div><span class="badge">${esc(roleLabel(m.role))}</span></div>`;
+ const alerts=debtAlerts().length;
+ const tabs=[['home','الرئيسية'],['transactions','الحركات'],['debts','الدائن والمدين'],['reports','التقارير']];
+ if(canManageAccounts())tabs.push(['accounts','الحسابات']);
+ tabs.push(['contact','تواصل معنا'],['settings','الإعدادات']);
+ navEl.innerHTML=tabs.map(t=>`<button class="tab ${cur.screen===t[0]||(t[0]==='transactions'&&cur.screen==='txForm')||(t[0]==='debts'&&(cur.screen==='debtForm'||cur.screen==='debtDetail'))||(t[0]==='accounts'&&cur.screen==='accountForm')?'active':''}" data-tab="${t[0]}">${t[1]}${t[0]==='debts'&&alerts?' <span class="tabBadge">'+alerts+'</span>':''}</button>`).join('');
+ navEl.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>goTab(b.dataset.tab));
+ let html='';
+ if(cur.screen==='home')html=homeHTML();
+ else if(cur.screen==='transactions')html=transactionsHTML();
+ else if(cur.screen==='txForm')html=canEditFinance()?txFormHTML(cur.id,cur.type):homeHTML();
+ else if(cur.screen==='debts')html=debtsHTML();
+ else if(cur.screen==='debtForm')html=canEditFinance()?debtFormHTML(cur.id):debtsHTML();
+ else if(cur.screen==='debtDetail')html=debtDetailHTML(cur.id);
+ else if(cur.screen==='reports')html=reportsHTML();
+ else if(cur.screen==='accounts')html=canManageAccounts()?accountsHTML():homeHTML();
+ else if(cur.screen==='accountForm')html=canManageAccounts()?accountFormHTML(cur.id):homeHTML();
+ else if(cur.screen==='contact')html=contactHTML();
+ else if(cur.screen==='settings')html=settingsHTML();
+ else html=homeHTML();
+ app.innerHTML=html+versionFooterHTML();
+ bind(cur);bindAppUpdate();restoreInputs(savedInputs);
+}
+function backBtn(){return stack.length>1?`<button class="back" id="backBtn">→ رجوع</button>`:''}
+function authHeaderHTML(){
+ const specific=!!linkChurch;
+ return `${logoHTML(170,'authLogo')}<h1>${APP_NAME}</h1>
+ <p class="sub">${specific?esc(linkChurch.churchName):'لكل كنيسة أو فعالية صندوقها الخاص'}</p>
+ <p class="versionStamp authVersion">${versionStamp()}</p>
+ <p class="note">طلب التطبيق يتم من الأخ صموئيل سمعان</p>`;
+}
+function gateHTML(){
+ if(linkChurchSlug&&linkChurchState==='loading')return `<div class="auth">${authHeaderHTML()}<h2>جارٍ فتح الرابط الخاص…</h2><p class="note">لحظة حتى تظهر الكنيسة أو الفعالية.</p>${themeHTML()}</div>`;
+ if(linkChurchSlug&&linkChurchState==='error')return `<div class="auth">${authHeaderHTML()}<h2>تعذّر فتح الرابط الخاص</h2><p class="err">لا يوجد اتصال الآن للتحقق من الرابط. تحقق من الاتصال وحاول مجددًا.</p><button class="primary" id="retryChurchLinkBtn">إعادة المحاولة</button>${themeHTML()}</div>`;
+ if(linkChurchSlug&&linkChurchState==='invalid')return `<div class="auth">${authHeaderHTML()}<h2>الرابط غير صحيح أو موقوف</h2><p class="err">هذا الرابط الخاص لا يعود لكنيسة أو فعالية مفعّلة. تأكد منه ممن أعطاك إياه، أو تواصل مع الأخ صموئيل سمعان على <span dir="ltr">${FOUNDER_PHONE}</span>.</p>${themeHTML()}</div>`;
+ const specific=!!linkChurch;
+ return `<div class="auth">${authHeaderHTML()}<h2>${specific?'صندوق '+esc(linkChurch.churchName):'صندوق الكنيسة'}</h2>
+<p class="note">${specific?'هذا الرابط خاص بـ'+esc(linkChurch.churchName)+' فقط. اختر نوع الدخول:':'اختر نوع الدخول:'}</p>
+<div class="gateOptions">
+<button class="gateOption gatePastor" id="gateOwnerBtn"><span class="gateTitle">دخول المستقبِل</span><span class="gateSub">راعي الكنيسة أو صاحب الفعالية، باسمه ورقم تعريفه ورمزه كما حددها الأخ صموئيل سمعان</span></button>
+<button class="gateOption gateMember" id="gateAccountBtn"><span class="gateTitle">دخول الحسابات</span><span class="gateSub">أمين الصندوق أو الراعي أو الراعي المساعد، برقم التعريف والرمز من المستقبِل</span></button>
+${specific?'':'<button class="gateOption" id="gateFounderBtn"><span class="gateTitle">دخول المؤسس</span><span class="gateSub">الأخ صموئيل سمعان فقط</span></button>'}
+</div>${themeHTML()}</div>`;
+}
+function contactHTML(){return `<h2>تواصل معنا</h2><div class="card">
+<p>لطلب التطبيق لكنيسة أو فعالية أخرى، أو لأي استفسار، تواصل مع الأخ <b>صموئيل سمعان</b>، مؤسس التطبيق.</p>
+<p class="contactPhone" dir="ltr">${FOUNDER_PHONE}</p>
+<div class="row"><a class="primary contactBtn" href="tel:${FOUNDER_PHONE}">اتصال</a><a class="primary contactBtn" href="https://wa.me/${FOUNDER_PHONE.replace('+','')}" target="_blank" rel="noopener">واتساب</a></div>
+<p class="note">اسم الكنيسة أو الفعالية يحدده الأخ صموئيل سمعان عند تفعيل التطبيق، ولا يُغيَّر من داخل التطبيق؛ لطلب تعديله تواصل معه على هذا الرقم.</p></div>`}
+function shareFormHTML(editing){
+ const c=editing?registry.churches.find(x=>x.id===editing):null;
+ const v=(k)=>c?esc(c[k]||''):'';
+ return `<div class="card"><h3>${c?'تعديل كنيسة أو فعالية':'مشاركة التطبيق مع مستقبِل جديد'}</h3>
+ <p class="note">أنت وحدك تحدد اسم الكنيسة أو الفعالية واسم الشخص المستقبِل (راعي الكنيسة أو صاحب الفعالية) ورقم تعريفه ورمزه ورابطه الخاص. اسم الكنيسة أو الفعالية يظهر عند المستقبِل كما كتبته أنت، ولا يقدر تغييره من داخل التطبيق.</p>
+ <label>اسم الكنيسة أو الفعالية<input id="chName" maxlength="80" value="${v('churchName')}"></label>
+ <label>اسم الشخص المستقبِل (راعي الكنيسة أو صاحب الفعالية)<input id="chPastor" maxlength="60" value="${v('pastorName')}"></label>
+ <label>رقم تعريف المستقبِل<input id="chCode" inputmode="numeric" maxlength="20" value="${v('code')}"></label>
+ <label>رمز المستقبِل<input id="chPin" maxlength="30" value="${v('pin')}"></label>
+ <label>الرابط الخاص (حروف إنجليزية وأرقام وشرطة)<input id="chSlug" maxlength="40" dir="ltr" placeholder="مثال: kafrbo" value="${c?esc(churchSlug(c)):''}"></label>
+ <p class="note">سيظهر الرابط هكذا: ${esc(appLink())}?church=<span dir="ltr">kafrbo</span>، والمشاركة تكون لهذا الرابط فقط لا للرابط العام.${c?' تغيير الرابط يوقف الرابط القديم.':''}</p>
+ <p class="err" id="chErr" role="alert"></p>
+ <button class="primary" id="addChurchBtn">${c?'حفظ التعديل':'إنشاء الكنيسة أو الفعالية وإعطاء المستقبِل رقمه ورمزه'}</button>
+ ${c?'<button class="small" id="cancelEditChurchBtn">إلغاء التعديل</button>':''}</div>`;
+}
+function founderHTML(){
+ const churches=registry?registry.churches:[];
+ return `<h2>كنائس وفعاليات التطبيق (${churches.length})</h2>
+ <p class="note">أنت المؤسس، ورمزك الخاص بك وحدك لا يُعطى لأي مستقبِل. خيار «مشاركة التطبيق» يظهر عندك وحدك؛ وحين تختاره تحدد اسم الكنيسة أو الفعالية واسم الشخص المستقبِل وتعطيه رقم تعريف ورمزًا شخصيًا مربوطًا به وبكنيسته أو فعاليته ورابطها الخاص، فلا يعمل لغيره ولا لغيرها. بيانات كل كنيسة أو فعالية منفصلة تمامًا.</p>
+ <button class="primary" id="shareAppBtn">مشاركة التطبيق</button>
+ ${showShareAppForm?shareFormHTML(null):''}
+ ${editChurchId?shareFormHTML(editChurchId):''}
+ ${churches.map(c=>`<div class="card"><div class="row"><b>${esc(c.churchName)}</b><span class="badge ${c.active?'green':'gray'}">${c.active?'مفعّلة':'موقوفة'}</span></div>
+ <div class="sub">المستقبِل: ${esc(c.pastorName)} · رقم تعريفه: ${esc(c.code)} · رمزه: ${esc(c.pin)}</div>
+ <div class="sub">رمز الكنيسة أو الفعالية للحسابات: ${esc(c.churchCode)}</div>
+ <div class="sub">الرابط الخاص: <span dir="ltr">${esc(churchLink(c))}</span></div>
+ <div class="row"><button class="small" data-ch-invite="${c.id}">نسخ رسالة المستقبِل</button>
+ <button class="small" data-ch-link="${c.id}">نسخ الرابط الخاص</button>
+ <button class="small" data-ch-edit="${c.id}">تعديل</button>
+ <button class="small" data-ch-toggle="${c.id}">${c.active?'إيقاف':'تفعيل'}</button>
+ <button class="danger small" data-ch-del="${c.id}">حذف</button></div></div>`).join('')||'<p class="empty">لا كنائس أو فعاليات بعد.</p>'}
+ <div class="card"><h3>رمز المؤسس الخاص</h3>
+ <p class="note">لصموئيل سمعان المؤسس رمز خاص به وحده، لا يظهر للمستقبِلين ولا للحسابات ولا يُرسل مع أي دعوة.</p>
+ <div class="sub">رقم تعريف المؤسس: ${esc(registry&&registry.founder?registry.founder.code:'')}</div>
+ <label>رمز المؤسس الحالي<input id="founderCurPin" type="password" maxlength="30" autocomplete="current-password"></label>
+ <label>رمز المؤسس الجديد<input id="founderNewPin" type="password" maxlength="30" autocomplete="new-password"></label>
+ <p class="err" id="founderPinErr" role="alert"></p>
+ <button class="primary" id="changeFounderPinBtn">تغيير رمز المؤسس الخاص</button></div>
+ ${contactHTML()}${themeHTML()}
+ <button class="danger" id="founderLogoutBtn">تسجيل خروج المؤسس</button>`;
+}
+function ownerInviteText(c){
+ const NL=String.fromCharCode(10);
+ return ['أهلًا '+c.pastorName+'،',
+ 'أعطيك تطبيق «صندوق الكنيسة» لصندوق '+c.churchName+'، لتسجيل الوارد والمصروف والدائن والمدين وتقارير الصندوق.','',
+  'الرابط الخاص بـ'+c.churchName+':',churchLink(c),'',
+  'نوع الدخول: دخول المستقبِل','الاسم كما هو: '+c.pastorName,'رقم التعريف: '+c.code,'الرمز: '+c.pin,
+  'رمز الكنيسة أو الفعالية للحسابات: '+c.churchCode,'',
+  'اسم الكنيسة أو الفعالية يظهر عندك كما هو ولا يتغير من داخل التطبيق.',
+  'من داخل التطبيق تدخل أسماء الأشخاص عندك: أمين الصندوق (يسجّل ويعدّل ويحذف) والراعي والراعي المساعد (اطلاع فقط)، وترسل لكل واحد رسالة دعوته برقم تعريفه ورمزه، وتعدّل اسم أمين الصندوق من الإعدادات ليظهر في الترويسة والتقارير.',
+  'شارك الرابط الخاص فقط مع أصحاب الحسابات عندك، لا الرابط العام.','',
+  'طلب التطبيق لكنيسة أو فعالية أخرى يتم من الأخ صموئيل سمعان: '+FOUNDER_PHONE,
+  'الرمز خاص بك، لا تشاركه مع أحد.'].join(NL);
+}
+function bindFounder(){
+ bindTheme();
+ const shareApp=document.getElementById('shareAppBtn');
+ if(shareApp)shareApp.onclick=()=>{showShareAppForm=!showShareAppForm;editChurchId=null;render();if(showShareAppForm){const el=document.getElementById('chName');if(el)el.focus()}};
+ const cancelEdit=document.getElementById('cancelEditChurchBtn');
+ if(cancelEdit)cancelEdit.onclick=()=>{editChurchId=null;render()};
+ const changeFounderPin=document.getElementById('changeFounderPinBtn');
+ if(changeFounderPin)changeFounderPin.onclick=()=>guard('changeFounderPin',changeFounderPin,async()=>{
+  const cur=document.getElementById('founderCurPin').value.trim(),next=document.getElementById('founderNewPin').value.trim();
+  const err=document.getElementById('founderPinErr');
+  if(next.length<4){err.textContent='رمز المؤسس الجديد قصير، اختر 4 خانات على الأقل.';return}
+  const loaded=await loadRegistry();
+  if(!loaded.ok){render(true);const e2=document.getElementById('founderPinErr');if(e2)e2.textContent='لا يوجد اتصال الآن.';return}
+  if(!registry.founder||registry.founder.pin!==cur){render(true);const e2=document.getElementById('founderPinErr');if(e2)e2.textContent='رمز المؤسس الحالي غير صحيح.';return}
+  const old=registry.founder.pin;registry.founder.pin=next;registry.founder._u=nowISO();
+  const ok=await saveRegistry();
+  if(!ok){registry.founder.pin=old;render(true);const e2=document.getElementById('founderPinErr');if(e2)e2.textContent='تعذّر الحفظ، تحقق من الاتصال.';return}
+  render();toast('تم تغيير رمز المؤسس الخاص بك وحدك.');
+ });
+ const add=document.getElementById('addChurchBtn');
+ if(add)add.onclick=()=>guard('addChurch',add,async()=>{
+  const v=id=>document.getElementById(id).value.trim();
+  const name=v('chName'),pastor=v('chPastor'),code=v('chCode'),pin=v('chPin'),slug=normalizeChurchSlug(v('chSlug'));
+  const err=document.getElementById('chErr');
+  if(!name||!pastor||!code||!pin||!slug){err.textContent='املأ كل الحقول: اسم الكنيسة أو الفعالية واسم المستقبِل ورقم تعريفه ورمزه والرابط الخاص.';return}
+  if(!validChurchSlug(slug)){err.textContent='الرابط الخاص غير صالح: 3 إلى 40 حرفًا إنجليزيًا صغيرًا أو رقمًا أو شرطة، ويبدأ وينتهي بحرف أو رقم.';return}
+  if(pin.length<4){err.textContent='رمز المستقبِل قصير، اختر 4 خانات على الأقل.';return}
+  const loaded=await loadRegistry();
+  if(!loaded.ok){render(true);const e2=document.getElementById('chErr');if(e2)e2.textContent='لا يوجد اتصال الآن.';return}
+  const others=registry.churches.filter(c=>c.id!==editChurchId);
+  if(others.some(c=>c.code===code)){render(true);const e2=document.getElementById('chErr');if(e2)e2.textContent='رقم تعريف المستقبِل مستعمل لكنيسة أو فعالية أخرى. اختر رقمًا آخر.';return}
+  if(others.some(c=>churchSlug(c)===slug)){render(true);const e2=document.getElementById('chErr');if(e2)e2.textContent='الرابط الخاص مستعمل لكنيسة أو فعالية أخرى. اختر رابطًا آخر.';return}
+  if(editChurchId){
+   const c=registry.churches.find(x=>x.id===editChurchId);
+   if(!c){editChurchId=null;render();return}
+   const backup=Object.assign({},c);
+   c.churchName=name;c.pastorName=pastor;c.code=code;c.pin=pin;c.linkSlug=slug;c._u=nowISO();
+   const ok=await saveRegistry();
+   if(!ok){Object.assign(c,backup);toast('تعذّر الحفظ، تحقق من الاتصال.','err');render(true);return}
+   editChurchId=null;render();toast('حُفظ تعديل «'+name+'». الاسم الجديد يظهر عند المستقبِل عند دخوله التالي.');
+   return;
+  }
+  let churchCode='';do{churchCode='CH-'+Math.random().toString(36).slice(2,7).toUpperCase()}while(registry.churches.some(c=>c.churchCode===churchCode));
+  const church={id:uid(),churchName:name,pastorName:pastor,code:code,pin:pin,churchCode:churchCode,linkSlug:slug,active:true,createdAt:nowISO(),_u:nowISO()};
+  registry.churches.push(church);
+  const ok=await saveRegistry();
+  if(!ok){registry.churches=registry.churches.filter(c=>c.id!==church.id);toast('تعذّر الحفظ، تحقق من الاتصال.','err');render(true);return}
+  showShareAppForm=false;render();toast('أُنشئت «'+name+'» وفُعّلت. انسخ رسالة المستقبِل وأرسلها إليه.');
+ });
+ document.querySelectorAll('[data-ch-invite]').forEach(el=>el.onclick=()=>{
+  const c=registry.churches.find(x=>x.id===el.dataset.chInvite);
+  if(c)copyText(ownerInviteText(c),'نُسخت رسالة المستقبِل، الصقها وأرسلها إلى '+c.pastorName+'.');
+ });
+ document.querySelectorAll('[data-ch-link]').forEach(el=>el.onclick=()=>{
+  const c=registry.churches.find(x=>x.id===el.dataset.chLink);
+  if(c)copyText(churchLink(c),'نُسخ الرابط الخاص بـ«'+c.churchName+'».');
+ });
+ document.querySelectorAll('[data-ch-edit]').forEach(el=>el.onclick=()=>{editChurchId=el.dataset.chEdit;showShareAppForm=false;render();const n=document.getElementById('chName');if(n)n.focus()});
+ document.querySelectorAll('[data-ch-toggle]').forEach(el=>el.onclick=()=>guard('toggle'+el.dataset.chToggle,el,async()=>{
+  const loaded=await loadRegistry();
+  if(!loaded.ok){render(true);toast('لا يوجد اتصال الآن، لم يتغير شيء.','err');return}
+  const c=registry.churches.find(x=>x.id===el.dataset.chToggle);if(!c){render();return}
+  const backup=Object.assign({},c);
+  c.active=!c.active;c._u=nowISO();
+  const ok=await saveRegistry();
+  if(!ok)Object.assign(c,backup);
+  render();
+  toast(ok?(c.active?'فُعّلت الكنيسة أو الفعالية.':'أُوقفت، لن يقدر المستقبِل ولا أصحاب الحسابات الدخول.'):'تعذّر الحفظ، لم يتغير شيء. تحقق من الاتصال.',ok?'ok':'err');
+ }));
+ document.querySelectorAll('[data-ch-del]').forEach(el=>el.onclick=()=>guard('delCh'+el.dataset.chDel,el,async()=>{
+  const c0=registry.churches.find(x=>x.id===el.dataset.chDel);
+  if(!confirm('حذف «'+(c0?c0.churchName:'')+'» من السجل؟ لن يقدر المستقبِل ولا أصحاب الحسابات الدخول بعدها.'))return;
+  const loaded=await loadRegistry();
+  if(!loaded.ok){render(true);toast('لا يوجد اتصال الآن، لم يُحذف شيء.','err');return}
+  const backupChurches=registry.churches.slice();
+  const backupDeleted=registry.deletedChurches.slice();
+  registry.churches=registry.churches.filter(x=>x.id!==el.dataset.chDel);
+  registry.deletedChurches.push({id:el.dataset.chDel,at:nowISO()});
+  const ok=await saveRegistry();
+  if(!ok){registry.churches=backupChurches;registry.deletedChurches=backupDeleted}
+  render();
+  toast(ok?'حُذفت من السجل.':'تعذّر الحفظ، لم يُحذف شيء. تحقق من الاتصال.',ok?'ok':'err');
+ }));
+ const out=document.getElementById('founderLogoutBtn');
+ if(out)out.onclick=()=>{showShareAppForm=false;editChurchId=null;founderSession=false;try{localStorage.removeItem(FOUNDER_KEY)}catch(e){}authGate=null;render();toast('تم تسجيل خروج المؤسس.')};
+}
+function loginHTML(role){
+ const titles={founder:'دخول المؤسس',owner:'دخول المستقبِل',account:'دخول الحسابات'};
+ const notes={
+  founder:'الأخ صموئيل سمعان فقط، برقم تعريفه ورمزه الخاص.',
+  owner:'ادخل اسمك ورقم تعريفك ورمزك كما حددها الأخ صموئيل سمعان معًا لكنيستك أو فعاليتك. الرمز مربوط باسمك وبها وبرابطها الخاص، ولا يعمل لغيرك.',
+  account:linkChurch?'ادخل رقم تعريفك ورمزك الشخصي في '+linkChurch.churchName+'. أمين الصندوق يسجّل ويعدّل ويحذف، والراعي والراعي المساعد اطلاع فقط.':'ادخل رمز الكنيسة أو الفعالية الذي أعطاك إياه المستقبِل، مع رقم تعريفك ورمزك الشخصي.'};
+ return `<div class="auth"><button class="back gateBack" id="gateBackBtn">→ رجوع إلى بوابة الدخول</button>${authHeaderHTML()}
+<h2>${titles[role]}</h2><p class="note">${notes[role]}</p>
+${role==='owner'?'<label>اسم المستقبِل كما حدده الأخ صموئيل سمعان<input id="loginOwnerName" autocomplete="name" maxlength="60" placeholder="الاسم الكامل"></label>':''}
+${role==='account'&&!linkChurch?'<label>رمز الكنيسة أو الفعالية<input id="loginChurchCode" autocomplete="off" maxlength="20" placeholder="مثال: CH-XXXXX"></label>':''}
+<label>رقم التعريف<input id="loginCode" inputmode="numeric" autocomplete="username" maxlength="20"></label>
+<label>الرمز<input id="loginPin" type="password" autocomplete="current-password" maxlength="30"></label>
+<p class="err" id="authErr" role="alert">${esc(authError)}</p><button class="primary" id="loginBtn">${titles[role]}</button></div>`;
+}
+function setupHTML(){return `<div class="auth"><button class="back gateBack" id="gateBackBtn">→ رجوع إلى بوابة الدخول</button>${authHeaderHTML()}
+<h2>أول خطوة: إنشاء حساب المؤسس</h2><p class="note">المؤسس هو الأخ صموئيل سمعان وحده، برمز خاص لا يدخله غيره. منه وحده تصدر مشاركة التطبيق لكل كنيسة أو فعالية جديدة.</p>
+<label>اسم المؤسس<input id="pName" maxlength="60" value="صموئيل سمعان" readonly></label>
+<label>رقم تعريف المؤسس<input id="pCode" inputmode="numeric" maxlength="20"></label>
+<label>رمز المؤسس الخاص<input id="pPin" type="password" maxlength="30" autocomplete="new-password"></label>
+<p class="err" id="authErr" role="alert">${esc(authError)}</p><button class="primary" id="setupBtn">إنشاء حساب المؤسس</button></div>`}
+function enterKey(ids,btnId){
+ ids.forEach(id=>{const el=document.getElementById(id);if(el)el.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();const b=document.getElementById(btnId);if(b)b.click()}})});
+}
+function bindAuth(){
+ bindTheme();
+ const retryChurchLink=document.getElementById('retryChurchLinkBtn');
+ if(retryChurchLink)retryChurchLink.onclick=async()=>{linkChurchState='loading';render();await loadRegistry();render(true)};
+ const gateOwner=document.getElementById('gateOwnerBtn');
+ if(gateOwner)gateOwner.onclick=()=>{authGate='owner';authError='';render()};
+ const gateAccount=document.getElementById('gateAccountBtn');
+ if(gateAccount)gateAccount.onclick=()=>{authGate='account';authError='';render()};
+ const gateFounder=document.getElementById('gateFounderBtn');
+ if(gateFounder)gateFounder.onclick=async()=>{authGate='founder';authError='';render();await loadRegistry();render(true)};
+ const gateBack=document.getElementById('gateBackBtn');
+ if(gateBack)gateBack.onclick=()=>{authGate=null;authError='';render()};
+ enterKey(['loginOwnerName','loginChurchCode','loginCode','loginPin'],'loginBtn');
+ enterKey(['pCode','pPin'],'setupBtn');
+ const login=document.getElementById('loginBtn');
+ if(login)login.onclick=()=>guard('login',login,async()=>{
+  const role=authGate;
+  const code=document.getElementById('loginCode').value.trim(),pin=document.getElementById('loginPin').value.trim();
+  const churchCodeEl=document.getElementById('loginChurchCode');
+  const churchCode=linkChurch?linkChurch.churchCode:(churchCodeEl?churchCodeEl.value.trim().toUpperCase():'');
+  const ownerNameEl=document.getElementById('loginOwnerName');
+  const ownerName=ownerNameEl?ownerNameEl.value.trim():'';
+  if(!code||!pin||(role==='account'&&!churchCode)||(role==='owner'&&!ownerName)){
+   setAuthError(role==='account'?'أدخل رمز الكنيسة أو الفعالية ورقم التعريف والرمز.':role==='owner'?'أدخل اسم المستقبِل ورقم التعريف والرمز كما حددها الأخ صموئيل سمعان.':'أدخل رقم التعريف والرمز.');return}
+  setAuthError('');
+  const loaded=await loadRegistry();
+  if(!loaded.ok){setAuthError('لا يوجد اتصال الآن. تحقق من الاتصال وحاول مجددًا.');toast('لا يوجد اتصال الآن.','err');return}
+  const now=nowISO();
+  if(role==='founder'){
+   if(!registry.founder){render(true);toast('لا يوجد حساب مؤسس بعد، أنشئه أولًا.','warn');return}
+   if(registry.founder.code!==code||registry.founder.pin!==pin){setAuthError('رقم التعريف أو الرمز غير صحيح.');return}
+   founderSession=true;try{localStorage.setItem(FOUNDER_KEY,'1')}catch(e){}
+   authGate=null;authError='';render();toast('أهلًا بك أيها المؤسس.');return;
+  }
+  if(role==='owner'){
+   const church=findChurchByOwner(code,pin);
+   if(!church){setAuthError('رقم التعريف أو الرمز غير صحيح، أو لم يفعّل الأخ صموئيل سمعان كنيستك أو فعاليتك بعد. طلب التطبيق يتم من الأخ صموئيل سمعان.');return}
+   if(linkChurchSlug&&churchSlug(church)!==linkChurchSlug){setAuthError('هذا الرمز مربوط بكنيسة أو فعالية أخرى وبرابطها الخاص، ولا يعمل على هذا الرابط.');return}
+   if(normalizePersonName(ownerName)!==normalizePersonName(church.pastorName)){setAuthError('اسم المستقبِل لا يطابق الاسم الذي حدده الأخ صموئيل سمعان لهذا الرمز.');return}
+   if(!church.active){setAuthError('هذه الكنيسة أو الفعالية موقوفة حاليًا. تواصل مع الأخ صموئيل سمعان.');return}
+   if(!await openChurch(church)){setAuthError('تعذّر فتح بيانات الصندوق، تحقق من الاتصال.');return}
+   if(!db.owner.joinedAt)db.owner.joinedAt=now;
+   db.owner.lastLogin=now;db.owner._u=now;
+   db.session={type:'owner',pin:pin};
+   await save();authGate=null;authError='';stack=[{screen:'home'}];render();
+   toast('أهلًا بك، تم دخول المستقبِل إلى صندوق '+church.churchName+'.');return;
+  }
+  // حساب: أمين صندوق / راعٍ / راعٍ مساعد
+  const church=findChurchByCode(churchCode);
+  if(!church){setAuthError('رمز الكنيسة أو الفعالية غير صحيح. تأكد منه من المستقبِل.');return}
+  if(linkChurchSlug&&churchSlug(church)!==linkChurchSlug){setAuthError('هذا الحساب مربوط بكنيسة أو فعالية أخرى وبرابطها الخاص.');return}
+  if(!church.active){setAuthError('هذه الكنيسة أو الفعالية موقوفة حاليًا. تواصل مع المستقبِل.');return}
+  if(!await openChurch(church)){setAuthError('تعذّر فتح بيانات الصندوق، تحقق من الاتصال.');return}
+  const acc=db.accounts.find(x=>x.code===code&&x.pin===pin);
+  if(!acc){
+   if(db.owner&&db.owner.code===code&&db.owner.pin===pin){closeChurch();setAuthError('هذه بيانات المستقبِل، لا بيانات حساب. ارجع واختر «دخول المستقبِل».');render(true);return}
+   closeChurch();setAuthError('رقم التعريف أو الرمز غير صحيح في هذه الكنيسة أو الفعالية.');render(true);return;
+  }
+  if(!acc.active){closeChurch();setAuthError('هذا الحساب موقوف حاليًا. تواصل مع المستقبِل.');render(true);return}
+  if(!acc.joinedAt)acc.joinedAt=now;
+  acc.lastLogin=now;acc._u=now;
+  db.session={type:'account',id:acc.id,pin:pin};
+  await save();authGate=null;authError='';stack=[{screen:'home'}];render();
+  toast('أهلًا بك، تم الدخول بصفة '+ROLES[acc.role]+'.');
+ });
+ const setup=document.getElementById('setupBtn');
+ if(setup)setup.onclick=()=>guard('setup',setup,async()=>{
+  const code=document.getElementById('pCode').value.trim(),pin=document.getElementById('pPin').value.trim();
+  if(!code||!pin){setAuthError('املأ رقم التعريف والرمز.');return}
+  if(pin.length<4){setAuthError('الرمز قصير، اختر 4 خانات على الأقل.');return}
+  const loaded=await loadRegistry();
+  if(!loaded.ok){setAuthError('لا يوجد اتصال الآن، فلا يمكن إنشاء حساب المؤسس. تحقق من الاتصال وحاول مجددًا.');return}
+  if(registry.founder){render(true);toast('يوجد حساب مؤسس من قبل، ادخل برقمك ورمزك.','warn');return}
+  registry.founder={name:FOUNDER_NAME,code:code,pin:pin,_u:nowISO()};
+  const ok=await saveRegistry();
+  if(!ok){registry.founder=null;setAuthError('تعذّر الحفظ، تحقق من الاتصال وحاول مجددًا.');return}
+  founderSession=true;try{localStorage.setItem(FOUNDER_KEY,'1')}catch(e){}
+  authGate=null;authError='';render();toast('تم إنشاء حساب المؤسس. شارك التطبيق مع أول كنيسة أو فعالية من هنا.');
+ });
+}
+
+/* ---------- شاشات الصندوق ---------- */
+function filtersHTML(showTypeCategory,periodOnly){
+ const cats=(filters.type==='income'?INCOME_CATS:filters.type==='expense'?EXPENSE_CATS:INCOME_CATS.concat(EXPENSE_CATS.filter(c=>!INCOME_CATS.includes(c)))).slice();
+ db.transactions.forEach(t=>{if((filters.type==='all'||t.type===filters.type)&&t.category&&!cats.includes(t.category))cats.push(t.category)});
+ return `<div class="card"><h3>الفترة والبحث والتصفية</h3>
+ <div class="periodRow">
+  <button class="small ${filters.period==='month'?'themeSel':''}" data-period="month">شهر</button>
+  <button class="small ${filters.period==='all'?'themeSel':''}" data-period="all">كل الفترات</button>
+  <button class="small ${filters.period==='custom'?'themeSel':''}" data-period="custom">فترة محددة</button>
+ </div>
+ ${filters.period==='month'?`<label>الشهر<input type="month" id="filterMonth" value="${esc(filters.month)}"></label>`:''}
+ ${filters.period==='custom'?`<div class="filterGrid"><label>من تاريخ<input type="date" id="filterFrom" value="${esc(filters.from)}"></label><label>إلى تاريخ<input type="date" id="filterTo" value="${esc(filters.to)}"></label></div>`:''}
+ ${periodOnly?'':`<div class="filterGrid">
+  <label>بحث<input id="filterSearch" maxlength="60" placeholder="بند أو ملاحظة أو اسم أو مبلغ" value="${esc(filters.search)}"></label>
+  ${showTypeCategory?`<label>النوع<select id="filterType">
+    <option value="all" ${filters.type==='all'?'selected':''}>وارد ومصروف</option>
+    <option value="income" ${filters.type==='income'?'selected':''}>وارد فقط</option>
+    <option value="expense" ${filters.type==='expense'?'selected':''}>مصروف فقط</option></select></label>
+  <label>البند<select id="filterCategory"><option value="all">كل البنود</option>
+    ${cats.map(c=>`<option value="${esc(c)}" ${filters.category===c?'selected':''}>${esc(c)}</option>`).join('')}</select></label>`:''}
+  <label>العملة<select id="filterCurrency"><option value="all">كل العملات</option>
+    ${Object.keys(CURRENCIES).map(c=>`<option value="${c}" ${filters.currency===c?'selected':''}>${CURRENCIES[c].label} (${CURRENCIES[c].symbol})</option>`).join('')}</select></label>
+ </div>`}
+ <p class="note">الفترة الحالية: ${esc(periodLabel())}</p></div>`;
+}
+function bindFilters(){
+ document.querySelectorAll('[data-period]').forEach(b=>b.onclick=()=>{filters.period=b.dataset.period;render(true)});
+ const month=document.getElementById('filterMonth');
+ if(month)month.onchange=()=>{if(validMonth(month.value)){filters.month=month.value;render(true)}};
+ const from=document.getElementById('filterFrom'),to=document.getElementById('filterTo');
+ if(from)from.onchange=()=>{filters.from=from.value;render(true)};
+ if(to)to.onchange=()=>{filters.to=to.value;render(true)};
+ const search=document.getElementById('filterSearch');
+ if(search)search.oninput=()=>{filters.search=search.value;render(true)};
+ const type=document.getElementById('filterType');
+ if(type)type.onchange=()=>{filters.type=type.value;filters.category='all';render(true)};
+ const cat=document.getElementById('filterCategory');
+ if(cat)cat.onchange=()=>{filters.category=cat.value;render(true)};
+ const cur=document.getElementById('filterCurrency');
+ if(cur)cur.onchange=()=>{filters.currency=cur.value;render(true)};
+}
+function totalsCardsHTML(totals,title){
+ const uni=unifiedNet(totals);
+ return `<h3>${esc(title)}</h3><div class="stats">
+ ${Object.keys(CURRENCIES).map(c=>`<div class="card stat"><b class="${totals[c].net<0?'amountOut':'amountIn'}">${esc(fmtMoney(totals[c].net,c))}</b><span>الصافي الحالي — ${CURRENCIES[c].label}</span><span>وارد ${esc(fmtNum(totals[c].income))} · مصروف ${esc(fmtNum(totals[c].expense))}</span></div>`).join('')}
+ </div>
+ <div class="card"><div class="sub">الصافي الموحّد بالليرة السورية بسعر الدولار اليدوي</div>
+ ${uni.missing.length?`<p class="note">حدّد ${esc(uni.missing.join(' و'))} من الإعدادات ليظهر الصافي الموحّد بدقة.</p>`
+  :`<div class="bigNet ${uni.total<0?'amountOut':'amountIn'}">${esc(fmtMoney(uni.total,'SYP'))}</div>
+    ${uni.usdApprox!==null?`<div class="sub">يعادل تقريبًا ${esc(fmtMoney(uni.usdApprox,'USD'))} بسعر مبيع الدولار</div>`:''}`}
+ <div class="sub">سعر الدولار: شراء ${db.settings.usdBuy?esc(fmtNum(db.settings.usdBuy)):'غير محدد'} · مبيع ${db.settings.usdSell?esc(fmtNum(db.settings.usdSell)):'غير محدد'} ل.س${db.settings.eurRate?' · اليورو '+esc(fmtNum(db.settings.eurRate))+' ل.س':''}</div></div>`;
+}
+function txCardHTML(t,showActions){
+ const inc=t.type==='income';
+ return `<div class="card"><div class="row"><b>${inc?'وارد':'مصروف'} — ${esc(t.category)}</b>
+ <span class="txAmount ${inc?'amountIn':'amountOut'}">${inc?'+':'−'} ${esc(fmtMoney(t.amount,t.currency))}</span></div>
+ <div class="sub">${esc(dateLabel(t.date))}${t.person?' · '+esc(t.person):''}${t.note?' · '+esc(t.note):''}</div>
+ ${t.createdByName?`<div class="sub">سجّلها: ${esc(t.createdByName)}</div>`:''}
+ ${showActions&&canEditFinance()?`<div class="row"><button class="small" data-edit-tx="${t.id}">تعديل</button><button class="danger small" data-del-tx="${t.id}">حذف</button></div>`:''}
+ </div>`;
+}
+function debtAlertHTML(){
+ const alerts=debtAlerts();
+ if(!alerts.length)return '';
+ return `<h3>تنبيهات الاستحقاق (${alerts.length})</h3>`+alerts.map(d=>{
+  const st=debtStatus(d);
+  return `<div class="card alertCard ${st.key==='overdue'?'overdue':''}"><div class="row"><b>${d.direction==='toChurch'?'للكنيسة عند':'على الكنيسة لـ'} ${esc(d.person)}</b><span class="badge ${st.cls}">${esc(st.label)}</span></div>
+  <div class="sub">المتبقي ${esc(fmtMoney(debtRemaining(d),d.currency))} من ${esc(fmtMoney(d.amount,d.currency))}</div>
+  <button class="small" data-open-debt="${d.id}">فتح الدين</button></div>`;
+ }).join('');
+}
+function homeHTML(){
+ const periodList=db.transactions.filter(t=>inPeriod(t.date));
+ const periodTotals=totalsByCurrency(periodList);
+ const recent=db.transactions.slice().sort((a,b)=>a.date===b.date?String(b.createdAt||'').localeCompare(String(a.createdAt||'')):b.date.localeCompare(a.date)).slice(0,5);
+ return `${appUpdatePanelHTML()}
+ <h2>صندوق ${esc(churchName())}</h2>
+ ${treasurerName()?`<p class="note">أمين الصندوق: <b>${esc(treasurerName())}</b></p>`:''}
+ ${canEditFinance()?`<div class="row"><button class="primary" id="addIncomeBtn" style="flex:1">+ تسجيل وارد</button><button class="primary" id="addExpenseBtn" style="flex:1">+ تسجيل مصروف</button></div>`
+  :`<p class="note">صفتك اطلاع فقط: ترى الصندوق وتقاريره دون تسجيل أو تعديل أو حذف.</p>`}
+ ${debtAlertHTML()}
+ ${totalsCardsHTML(currentTotals(),'الصافي الحالي لكل عملة (كل الفترات)')}
+ ${filtersHTML(false,true)}
+ <div class="card"><h3>ملخص الفترة: ${esc(periodLabel())}</h3>
+ <div class="tableWrap"><table class="report"><thead><tr><th>العملة</th><th>الوارد</th><th>المصروف</th><th>الصافي</th></tr></thead><tbody>
+ ${Object.keys(CURRENCIES).map(c=>`<tr><td>${CURRENCIES[c].label}</td><td class="amountIn">${esc(fmtNum(periodTotals[c].income))}</td><td class="amountOut">${esc(fmtNum(periodTotals[c].expense))}</td><td class="${periodTotals[c].net<0?'amountOut':'amountIn'}">${esc(fmtNum(periodTotals[c].net))}</td></tr>`).join('')}
+ </tbody></table></div></div>
+ <h3>آخر الحركات</h3>
+ ${recent.map(t=>txCardHTML(t,false)).join('')||'<p class="empty">لا حركات بعد.</p>'}`;
+}
+function transactionsHTML(){
+ const list=filteredTransactions();
+ const totals=totalsByCurrency(list);
+ return `<h2>الحركات — وارد ومصروف</h2>
+ ${canEditFinance()?`<div class="row"><button class="primary" id="addIncomeBtn" style="flex:1">+ تسجيل وارد</button><button class="primary" id="addExpenseBtn" style="flex:1">+ تسجيل مصروف</button></div>`
+  :`<p class="note">اطلاع فقط، بلا تسجيل أو تعديل أو حذف.</p>`}
+ ${filtersHTML(true)}
+ <div class="card"><b>المعروض الآن (${list.length} حركة) — ${esc(periodLabel())}</b>
+ <div class="sub">${Object.keys(CURRENCIES).map(c=>CURRENCIES[c].label+': وارد '+fmtNum(totals[c].income)+' · مصروف '+fmtNum(totals[c].expense)+' · صافي '+fmtNum(totals[c].net)).join(' | ')}</div></div>
+ ${list.map(t=>txCardHTML(t,true)).join('')||'<p class="empty">لا حركات مطابقة للفترة والبحث والتصفية.</p>'}`;
+}
+function txFormHTML(id,type){
+ const t=id?db.transactions.find(x=>x.id===id):null;
+ if(id&&!t)return `<h2>حركة غير موجودة</h2><p class="empty">هذه الحركة لم تعد موجودة.</p>`;
+ const txType=t?t.type:(type==='expense'?'expense':'income');
+ const cats=(txType==='income'?INCOME_CATS:EXPENSE_CATS).slice();
+ if(t&&t.category&&!cats.includes(t.category))cats.push(t.category);
+ return `${backBtn()}<h2>${t?'تعديل حركة':'تسجيل '+(txType==='income'?'وارد':'مصروف')}</h2>
+ <div class="card">
+ <label>النوع<select id="txType">
+  <option value="income" ${txType==='income'?'selected':''}>وارد</option>
+  <option value="expense" ${txType==='expense'?'selected':''}>مصروف</option></select></label>
+ <label>البند<select id="txCategory">${cats.map(c=>`<option value="${esc(c)}" ${t&&t.category===c?'selected':''}>${esc(c)}</option>`).join('')}</select></label>
+ <label>المبلغ<input id="txAmount" inputmode="decimal" value="${t?esc(t.amount):''}" placeholder="مثال: 500000"></label>
+ <label>العملة<select id="txCurrency">${Object.keys(CURRENCIES).map(c=>`<option value="${c}" ${t&&t.currency===c?'selected':''}>${CURRENCIES[c].label} (${CURRENCIES[c].symbol})</option>`).join('')}</select></label>
+ <label>التاريخ<input type="date" id="txDate" value="${t?esc(t.date):todayStr()}"></label>
+ <label>الاسم (اختياري)<input id="txPerson" maxlength="80" value="${t?esc(t.person):''}" placeholder="من أعطى أو لمن صُرف"></label>
+ <label>ملاحظة (اختياري)<textarea id="txNote" maxlength="300" rows="2">${t?esc(t.note):''}</textarea></label>
+ <p class="err" id="txErr" role="alert"></p>
+ <button class="primary" id="saveTxBtn">${t?'حفظ التعديل':'تسجيل الحركة'}</button>
+ ${t?'<button class="danger" id="delTxBtn">حذف هذه الحركة</button>':''}
+ </div>`;
+}
+
+/* ---------- الدائن والمدين ---------- */
+let debtFilter='all'; // all|toChurch|byChurch|alerts|paid
+function debtCardHTML(d){
+ const st=debtStatus(d);
+ return `<div class="card ${st.key==='overdue'?'alertCard overdue':st.key==='soon'?'alertCard':''}">
+ <div class="row"><b>${d.direction==='toChurch'?'للكنيسة عند الناس':'على الكنيسة'} — ${esc(d.person)}</b><span class="badge ${st.cls}">${esc(st.label)}</span></div>
+ <div class="sub">الأصل ${esc(fmtMoney(d.amount,d.currency))} · المدفوع ${esc(fmtMoney(debtPaid(d),d.currency))} · <b>المتبقي ${esc(fmtMoney(debtRemaining(d),d.currency))}</b></div>
+ <div class="sub">من ${esc(dateLabel(d.date))}${d.dueDate?' · الاستحقاق '+esc(dateLabel(d.dueDate)):''}${d.note?' · '+esc(d.note):''}</div>
+ <button class="small" data-open-debt="${d.id}">الدفعات والتفاصيل</button></div>`;
+}
+function debtsHTML(){
+ let list=db.debts.slice().sort((a,b)=>{
+  const sa=debtStatus(a).key,sb=debtStatus(b).key;
+  const rank={overdue:0,soon:1,open:2,paid:3};
+  if(rank[sa]!==rank[sb])return rank[sa]-rank[sb];
+  return (a.dueDate||'9999-12-31').localeCompare(b.dueDate||'9999-12-31');
+ });
+ if(debtFilter==='toChurch'||debtFilter==='byChurch')list=list.filter(d=>d.direction===debtFilter);
+ else if(debtFilter==='alerts')list=list.filter(d=>['overdue','soon'].includes(debtStatus(d).key));
+ else if(debtFilter==='paid')list=list.filter(d=>debtStatus(d).key==='paid');
+ const openTo={},openBy={};
+ db.debts.forEach(d=>{
+  const rem=debtRemaining(d);if(rem<=0)return;
+  const target=d.direction==='toChurch'?openTo:openBy;
+  target[d.currency]=(target[d.currency]||0)+rem;
+ });
+ const sumText=obj=>Object.keys(CURRENCIES).filter(c=>obj[c]).map(c=>fmtMoney(obj[c],c)).join(' · ')||'لا شيء';
+ return `<h2>الدائن والمدين</h2>
+ <p class="note">سجل متابعة للديون ودفعاتها واستحقاقها، منفصل عن حركات الصندوق؛ الدفعة هنا لا تغيّر صافي الصندوق حتى تُسجَّل حركة وارد أو مصروف.</p>
+ ${canEditFinance()?`<button class="primary" id="addDebtBtn">+ تسجيل دين جديد</button>`:`<p class="note">اطلاع فقط، بلا تسجيل أو تعديل أو حذف.</p>`}
+ ${debtAlertHTML()}
+ <div class="stats">
+  <div class="card stat"><b>${esc(sumText(openTo))}</b><span>المتبقي للكنيسة عند الناس</span></div>
+  <div class="card stat"><b>${esc(sumText(openBy))}</b><span>المتبقي على الكنيسة</span></div>
+ </div>
+ <div class="periodRow">
+  ${[['all','الكل'],['toChurch','للكنيسة عند الناس'],['byChurch','على الكنيسة'],['alerts','قرب الاستحقاق والمتأخر'],['paid','المسدّد']].map(x=>`<button class="small ${debtFilter===x[0]?'themeSel':''}" data-debt-filter="${x[0]}">${x[1]}</button>`).join('')}
+ </div>
+ ${list.map(debtCardHTML).join('')||'<p class="empty">لا ديون في هذا العرض.</p>'}`;
+}
+function debtFormHTML(id){
+ const d=id?db.debts.find(x=>x.id===id):null;
+ if(id&&!d)return `<h2>دين غير موجود</h2><p class="empty">هذا الدين لم يعد موجودًا.</p>`;
+ return `${backBtn()}<h2>${d?'تعديل دين':'تسجيل دين جديد'}</h2><div class="card">
+ <label>الاتجاه<select id="debtDirection">
+  <option value="toChurch" ${d&&d.direction==='toChurch'?'selected':''}>للكنيسة عند الناس (مدين للكنيسة)</option>
+  <option value="byChurch" ${d&&d.direction==='byChurch'?'selected':''}>على الكنيسة (الكنيسة مدينة)</option></select></label>
+ <label>اسم الشخص أو الجهة<input id="debtPerson" maxlength="80" value="${d?esc(d.person):''}"></label>
+ <label>المبلغ الأصلي<input id="debtAmount" inputmode="decimal" value="${d?esc(d.amount):''}"></label>
+ <label>العملة<select id="debtCurrency">${Object.keys(CURRENCIES).map(c=>`<option value="${c}" ${d&&d.currency===c?'selected':''}>${CURRENCIES[c].label} (${CURRENCIES[c].symbol})</option>`).join('')}</select></label>
+ <label>تاريخ الدين<input type="date" id="debtDate" value="${d?esc(d.date):todayStr()}"></label>
+ <label>تاريخ الاستحقاق (اختياري، للتنبيه عند القرب أو التأخر)<input type="date" id="debtDue" value="${d?esc(d.dueDate):''}"></label>
+ <label>ملاحظة (اختياري)<textarea id="debtNote" maxlength="300" rows="2">${d?esc(d.note):''}</textarea></label>
+ <p class="err" id="debtErr" role="alert"></p>
+ <button class="primary" id="saveDebtBtn">${d?'حفظ التعديل':'تسجيل الدين'}</button>
+ ${d?'<button class="danger" id="delDebtBtn">حذف هذا الدين ودفعاته</button>':''}
+ </div>`;
+}
+function debtDetailHTML(id){
+ const d=db.debts.find(x=>x.id===id);
+ if(!d)return `${backBtn()}<h2>دين غير موجود</h2><p class="empty">هذا الدين لم يعد موجودًا.</p>`;
+ const st=debtStatus(d);
+ const payments=(d.payments||[]).slice().sort((a,b)=>b.date.localeCompare(a.date));
+ return `${backBtn()}<h2>${d.direction==='toChurch'?'للكنيسة عند':'على الكنيسة لـ'} ${esc(d.person)}</h2>
+ <div class="card"><div class="row"><b>المتبقي ${esc(fmtMoney(debtRemaining(d),d.currency))}</b><span class="badge ${st.cls}">${esc(st.label)}</span></div>
+ <div class="sub">الأصل ${esc(fmtMoney(d.amount,d.currency))} · المدفوع ${esc(fmtMoney(debtPaid(d),d.currency))}</div>
+ <div class="sub">من ${esc(dateLabel(d.date))}${d.dueDate?' · الاستحقاق '+esc(dateLabel(d.dueDate)):''}${d.note?' · '+esc(d.note):''}</div>
+ ${canEditFinance()?`<div class="row"><button class="small" id="editDebtBtn">تعديل الدين</button><button class="danger small" id="delDebtBtn2">حذف الدين</button></div>`:''}
+ </div>
+ ${canEditFinance()&&debtRemaining(d)>0?`<div class="card"><h3>تسجيل دفعة</h3>
+ <label>مبلغ الدفعة (${CURRENCIES[d.currency].symbol})<input id="payAmount" inputmode="decimal" placeholder="المتبقي ${esc(fmtNum(debtRemaining(d)))}"></label>
+ <label>تاريخ الدفعة<input type="date" id="payDate" value="${todayStr()}"></label>
+ <label>ملاحظة (اختياري)<input id="payNote" maxlength="200"></label>
+ <p class="err" id="payErr" role="alert"></p>
+ <button class="primary" id="addPayBtn">تسجيل الدفعة</button></div>`:''}
+ <h3>الدفعات (${payments.length})</h3>
+ ${payments.map(p=>`<div class="card"><div class="row"><b>${esc(fmtMoney(p.amount,d.currency))}</b><span class="sub">${esc(dateLabel(p.date))}</span></div>
+ ${p.note?`<div class="sub">${esc(p.note)}</div>`:''}
+ ${canEditFinance()?`<button class="danger small" data-del-pay="${p.id}">حذف الدفعة</button>`:''}</div>`).join('')||'<p class="empty">لا دفعات بعد.</p>'}`;
+}
+
+/* ---------- الحسابات (يديرها المستقبِل) ---------- */
+function accountsHTML(){
+ return `<h2>الحسابات</h2>
+ <p class="note">أنت المستقبِل، تدخل أسماء الأشخاص عندك وتدير حساباتهم ورموزهم: أمين الصندوق يسجّل ويعدّل ويحذف، والراعي والراعي المساعد اطلاع فقط. شارك معهم الرابط الخاص فقط.</p>
+ <div class="card"><div class="sub">الرابط الخاص بـ${esc(churchName())}: <span dir="ltr">${esc(currentChurchLink())}</span></div>
+ <div class="sub">رمز الكنيسة أو الفعالية للحسابات: ${esc(churchCtx?churchCtx.churchCode:'')}</div>
+ <div class="row"><button class="small" id="copyChurchLinkBtn">نسخ الرابط الخاص</button><button class="small" id="shareChurchLinkBtn">مشاركة الرابط الخاص</button></div></div>
+ <button class="primary" id="addAccountBtn">+ إضافة حساب جديد</button>
+ <div class="card"><div class="row"><b>${esc(db.owner?db.owner.name:'')}</b><span class="badge gold">المستقبِل</span></div>
+ <div class="sub">رقم التعريف: ${esc(db.owner?db.owner.code:'')} · الرمز من الأخ صموئيل سمعان ولا يُغيَّر من هنا</div></div>
+ ${db.accounts.map(a=>`<div class="card"><div class="row"><b>${esc(a.name)}</b><span class="badge ${a.active?'green':'gray'}">${esc(ROLES[a.role])}${a.active?'':' — موقوف'}</span></div>
+ <div class="sub">رقم التعريف: ${esc(a.code)} · الرمز: ${esc(a.pin)}</div>
+ <div class="sub">${a.joinedAt?'دخل فعليًا، آخر دخول: '+esc(dateLabel(String(a.lastLogin||a.joinedAt).slice(0,10))):'لم يدخل بعد'}</div>
+ <div class="row"><button class="small" data-acc-invite="${a.id}">نسخ رسالة الدعوة</button>
+ <button class="small" data-edit-acc="${a.id}">تعديل</button>
+ <button class="small" data-toggle-acc="${a.id}">${a.active?'إيقاف':'تفعيل'}</button>
+ <button class="danger small" data-del-acc="${a.id}">حذف</button></div></div>`).join('')||'<p class="empty">لا حسابات بعد. أضف أمين الصندوق والراعي والراعي المساعد من هنا.</p>'}`;
+}
+function accountFormHTML(id){
+ const a=id?db.accounts.find(x=>x.id===id):null;
+ if(id&&!a)return `<h2>حساب غير موجود</h2><p class="empty">هذا الحساب لم يعد موجودًا.</p>`;
+ return `${backBtn()}<h2>${a?'تعديل حساب':'إضافة حساب جديد'}</h2><div class="card">
+ <label>اسم الشخص<input id="accName" maxlength="60" value="${a?esc(a.name):''}"></label>
+ <label>الصفة<select id="accRole">
+  <option value="treasurer" ${a&&a.role==='treasurer'?'selected':''}>أمين الصندوق — يسجّل ويعدّل ويحذف</option>
+  <option value="pastor" ${a&&a.role==='pastor'?'selected':''}>راعٍ — اطلاع فقط</option>
+  <option value="assistant" ${a&&a.role==='assistant'?'selected':''}>راعٍ مساعد — اطلاع فقط</option></select></label>
+ <label>رقم التعريف<input id="accCode" inputmode="numeric" maxlength="20" value="${a?esc(a.code):''}"></label>
+ <label>الرمز<input id="accPin" maxlength="30" value="${a?esc(a.pin):''}"></label>
+ ${a?'':'<button class="small" id="genAccBtn">توليد رقم تعريف ورمز</button>'}
+ <p class="err" id="accErr" role="alert"></p>
+ <button class="primary" id="saveAccBtn">${a?'حفظ التعديل':'إضافة الحساب'}</button>
+ </div>`;
+}
+function accountInviteText(a){
+ const NL=String.fromCharCode(10);
+ return ['أهلًا '+a.name+'،',
+ 'أعطيك حسابًا في تطبيق «صندوق الكنيسة» لصندوق '+churchName()+' بصفة '+ROLES[a.role]+(a.role==='treasurer'?' (تسجّل وتعدّل وتحذف).':' (اطلاع فقط).'),'',
+  'الرابط الخاص:',currentChurchLink(),'',
+  'نوع الدخول: دخول الحسابات','رقم التعريف: '+a.code,'الرمز: '+a.pin,
+  'رمز الكنيسة أو الفعالية: '+(churchCtx?churchCtx.churchCode:''),'',
+  'الرمز خاص بك، لا تشاركه مع أحد.'].join(NL);
+}
+/* ---------- التقارير والتصدير والنسخ الاحتياطي ---------- */
+function categoryBreakdown(list,type){
+ const map={};
+ list.filter(t=>t.type===type).forEach(t=>{
+  const k=t.category+'|'+t.currency;
+  map[k]=(map[k]||0)+t.amount;
+ });
+ return Object.keys(map).sort().map(k=>{
+  const[category,currency]=k.split('|');
+  return {category:category,currency:currency,total:map[k]};
+ });
+}
+function reportsHTML(){
+ const list=filteredTransactions();
+ const totals=totalsByCurrency(list);
+ const uni=unifiedNet(currentTotals());
+ return `<h2>تقارير الصندوق</h2>
+ <p class="note">${esc(churchName())}${treasurerName()?' · أمين الصندوق: '+esc(treasurerName()):''}</p>
+ ${filtersHTML(true)}
+ <div class="card"><h3>ملخص ${esc(periodLabel())} (${list.length} حركة معروضة)</h3>
+ <div class="tableWrap"><table class="report"><thead><tr><th>العملة</th><th>الوارد</th><th>المصروف</th><th>الصافي</th></tr></thead><tbody>
+ ${Object.keys(CURRENCIES).map(c=>`<tr><td>${CURRENCIES[c].label}</td><td class="amountIn">${esc(fmtNum(totals[c].income))}</td><td class="amountOut">${esc(fmtNum(totals[c].expense))}</td><td class="${totals[c].net<0?'amountOut':'amountIn'}">${esc(fmtNum(totals[c].net))}</td></tr>`).join('')}
+ </tbody></table></div>
+ <div class="sub">الصافي الحالي الموحّد بالليرة (كل الفترات): ${uni.missing.length?'حدّد '+esc(uni.missing.join(' و'))+' من الإعدادات':esc(fmtMoney(uni.total,'SYP'))}</div></div>
+ <div class="card"><h3>الوارد بحسب البند</h3>
+ ${categoryBreakdown(list,'income').map(r=>`<div class="row"><span>${esc(r.category)}</span><b class="amountIn">${esc(fmtMoney(r.total,r.currency))}</b></div>`).join('')||'<p class="empty">لا وارد في هذا العرض.</p>'}
+ <h3>المصروف بحسب البند</h3>
+ ${categoryBreakdown(list,'expense').map(r=>`<div class="row"><span>${esc(r.category)}</span><b class="amountOut">${esc(fmtMoney(r.total,r.currency))}</b></div>`).join('')||'<p class="empty">لا مصروف في هذا العرض.</p>'}
+ </div>
+ <div class="card"><h3>التصدير والنسخ الاحتياطي</h3>
+ <button class="primary" id="exportPdfBtn">تصدير تقرير PDF</button>
+ <button class="primary" id="exportCsvBtn">تصدير الحركات المعروضة CSV</button>
+ ${canEditFinance()?`<button class="primary" id="backupBtn">تنزيل نسخة احتياطية JSON</button>
+ <label>استعادة نسخة احتياطية (تستبدل الحركات والديون والحسابات والإعدادات، وتبقى هوية الكنيسة أو الفعالية والمستقبِل كما هي)
+ <input type="file" id="restoreFile" accept=".json,application/json"></label>
+ <p class="err" id="restoreErr" role="alert"></p>`:''}
+ </div>`;
+}
+function downloadFile(name,content,type){
+ name=String(name).replace(/[\\/:*?"<>|]/g,'-');
+ const blob=new Blob([content],{type:type});
+ const url=URL.createObjectURL(blob);
+ const a=document.createElement('a');
+ a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),4000);
+}
+function exportCSV(){
+ const list=filteredTransactions();
+ const cell=v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"';
+ const rows=[['التاريخ','النوع','البند','المبلغ','العملة','الاسم','ملاحظة','سجّلها'].map(cell).join(',')];
+ list.slice().reverse().forEach(t=>rows.push([t.date,t.type==='income'?'وارد':'مصروف',t.category,t.amount,CURRENCIES[t.currency].label,t.person,t.note,t.createdByName].map(cell).join(',')));
+ downloadFile('صندوق-'+churchName()+'-الحركات.csv','\ufeff'+rows.join('\n'),'text/csv;charset=utf-8');
+ toast('نُزّلت الحركات المعروضة ملف CSV.');
+}
+function backupJSON(){
+ const data=Object.assign({},db);delete data.session;
+ const payload={app:'amin-alsunduq-churches',version:1,exportedAt:nowISO(),churchName:churchName(),data:data};
+ downloadFile('نسخة-احتياطية-صندوق-'+churchName()+'-'+todayStr()+'.json',JSON.stringify(payload,null,2),'application/json');
+ toast('نُزّلت النسخة الاحتياطية. احفظها في مكان آمن.');
+}
+function reportPdfHTML(){
+ const list=filteredTransactions();
+ const totals=totalsByCurrency(list);
+ const current=currentTotals();
+ const uni=unifiedNet(current);
+ const debts=db.debts.slice().sort((a,b)=>(a.dueDate||'9999').localeCompare(b.dueDate||'9999'));
+ return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>تقرير صندوق ${esc(churchName())}</title>
+ <style>body{font-family:system-ui,Tahoma,sans-serif;color:#16233a;margin:32px}h1,h2{text-align:center}table{width:100%;border-collapse:collapse;margin:12px 0}th,td{border:1px solid #999;padding:8px;text-align:right}th{background:#0b2440;color:#fff}.sub{text-align:center;color:#555}.in{color:#1e7a46;font-weight:700}.out{color:#b3261e;font-weight:700}@media print{body{margin:12px}}</style></head>
+ <body><h1>صندوق الكنيسة</h1><p class="sub">${esc(churchName())}</p>
+ <p class="sub">${treasurerName()?'أمين الصندوق: '+esc(treasurerName())+' · ':''}الفترة: ${esc(periodLabel())} · تاريخ التقرير: ${esc(dateLabel(todayStr()))}</p>
+ <p class="sub">${versionStamp()}</p>
+ <h2>ملخص الفترة</h2>
+ <table><thead><tr><th>العملة</th><th>الوارد</th><th>المصروف</th><th>الصافي</th></tr></thead><tbody>
+ ${Object.keys(CURRENCIES).map(c=>`<tr><td>${CURRENCIES[c].label}</td><td class="in">${esc(fmtNum(totals[c].income))}</td><td class="out">${esc(fmtNum(totals[c].expense))}</td><td>${esc(fmtNum(totals[c].net))}</td></tr>`).join('')}
+ </tbody></table>
+ <h2>الصافي الحالي (كل الفترات)</h2>
+ <table><thead><tr><th>العملة</th><th>الوارد</th><th>المصروف</th><th>الصافي الحالي</th></tr></thead><tbody>
+ ${Object.keys(CURRENCIES).map(c=>`<tr><td>${CURRENCIES[c].label}</td><td class="in">${esc(fmtNum(current[c].income))}</td><td class="out">${esc(fmtNum(current[c].expense))}</td><td>${esc(fmtNum(current[c].net))}</td></tr>`).join('')}
+ </tbody></table>
+ <p class="sub">الصافي الموحّد بالليرة بسعر الدولار اليدوي (شراء ${db.settings.usdBuy?esc(fmtNum(db.settings.usdBuy)):'—'} · مبيع ${db.settings.usdSell?esc(fmtNum(db.settings.usdSell)):'—'}): ${uni.missing.length?'غير مكتمل، ينقص '+esc(uni.missing.join(' و')):esc(fmtMoney(uni.total,'SYP'))}</p>
+ <h2>الوارد بحسب البند</h2>
+ <table><thead><tr><th>البند</th><th>المجموع</th></tr></thead><tbody>
+ ${categoryBreakdown(list,'income').map(r=>`<tr><td>${esc(r.category)}</td><td class="in">${esc(fmtMoney(r.total,r.currency))}</td></tr>`).join('')||'<tr><td colspan="2">لا وارد</td></tr>'}
+ </tbody></table>
+ <h2>المصروف بحسب البند</h2>
+ <table><thead><tr><th>البند</th><th>المجموع</th></tr></thead><tbody>
+ ${categoryBreakdown(list,'expense').map(r=>`<tr><td>${esc(r.category)}</td><td class="out">${esc(fmtMoney(r.total,r.currency))}</td></tr>`).join('')||'<tr><td colspan="2">لا مصروف</td></tr>'}
+ </tbody></table>
+ <h2>الحركات (${list.length})</h2>
+ <table><thead><tr><th>التاريخ</th><th>النوع</th><th>البند</th><th>المبلغ</th><th>الاسم / ملاحظة</th></tr></thead><tbody>
+ ${list.slice().reverse().map(t=>`<tr><td>${esc(dateLabel(t.date))}</td><td>${t.type==='income'?'وارد':'مصروف'}</td><td>${esc(t.category)}</td><td class="${t.type==='income'?'in':'out'}">${esc(fmtMoney(t.amount,t.currency))}</td><td>${esc([t.person,t.note].filter(Boolean).join(' · '))}</td></tr>`).join('')||'<tr><td colspan="5">لا حركات</td></tr>'}
+ </tbody></table>
+ <h2>الدائن والمدين</h2>
+ <table><thead><tr><th>الاتجاه</th><th>الشخص</th><th>الأصل</th><th>المدفوع</th><th>المتبقي</th><th>الاستحقاق</th><th>الحالة</th></tr></thead><tbody>
+ ${debts.map(d=>`<tr><td>${d.direction==='toChurch'?'للكنيسة عند الناس':'على الكنيسة'}</td><td>${esc(d.person)}</td><td>${esc(fmtMoney(d.amount,d.currency))}</td><td>${esc(fmtMoney(debtPaid(d),d.currency))}</td><td>${esc(fmtMoney(debtRemaining(d),d.currency))}</td><td>${d.dueDate?esc(dateLabel(d.dueDate)):'—'}</td><td>${esc(debtStatus(d).label)}</td></tr>`).join('')||'<tr><td colspan="7">لا ديون</td></tr>'}
+ </tbody></table>
+ <p class="sub">طلب التطبيق يتم من الأخ صموئيل سمعان — ${FOUNDER_PHONE}</p></body></html>`;
+}
+function exportPDF(){
+ const w=window.open('','_blank');
+ if(!w){toast('حجب المتصفح نافذة التصدير. اسمح بالنوافذ المنبثقة لهذا الموقع وحاول مجددًا.','err');return}
+ w.document.open();w.document.write(reportPdfHTML());w.document.close();
+ w.focus();setTimeout(()=>{try{w.print()}catch(e){}},400);
+ toast('فُتح التقرير؛ اختر «حفظ كـ PDF» من الطباعة.');
+}
+/* ---------- الإعدادات ---------- */
+function settingsHTML(){
+ const m=me();
+ const standalone=window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches;
+ return `<h2>الإعدادات</h2>
+ <div class="card"><b>${esc(m.name)}</b><div class="sub">الصفة: ${esc(roleLabel(m.role))} · رقم التعريف: ${esc(m.code)}</div></div>
+ <div class="card"><h3>الكنيسة أو الفعالية وأمين الصندوق</h3>
+ <div class="sub">اسم الكنيسة أو الفعالية (يحدده الأخ صموئيل سمعان ولا يُغيَّر من هنا)</div>
+ <div class="readonlyBox">${esc(churchName())}</div>
+ ${isOwner()?`<label>اسم أمين الصندوق (يظهر في الترويسة والتقارير)<input id="treasurerNameInput" maxlength="60" value="${esc(db.settings.treasurerName||treasurerName())}"></label>
+ <button class="primary" id="saveTreasurerNameBtn">حفظ اسم أمين الصندوق</button>`
+ :`<div class="sub">أمين الصندوق: ${esc(treasurerName()||'غير محدد بعد')} (يعدّله المستقبِل من إعداداته)</div>`}
+ <div class="sub">الرابط الخاص: <span dir="ltr">${esc(currentChurchLink())}</span></div>
+ <div class="row"><button class="small" id="copyChurchLinkBtn">نسخ الرابط الخاص</button><button class="small" id="shareChurchLinkBtn">مشاركة الرابط الخاص</button></div>
+ </div>
+ <div class="card"><h3>سعر الدولار اليدوي (ليرة لكل دولار)</h3>
+ ${canEditFinance()?`<div class="filterGrid">
+ <label>سعر الشراء<input id="usdBuyInput" inputmode="decimal" value="${db.settings.usdBuy?esc(db.settings.usdBuy):''}" placeholder="مثال: 11000"></label>
+ <label>سعر المبيع<input id="usdSellInput" inputmode="decimal" value="${db.settings.usdSell?esc(db.settings.usdSell):''}" placeholder="مثال: 11100"></label>
+ <label>سعر اليورو (ليرة لكل يورو)<input id="eurRateInput" inputmode="decimal" value="${db.settings.eurRate?esc(db.settings.eurRate):''}" placeholder="اختياري"></label>
+ </div>
+ <p class="note">الصافي الموحّد: الدولار الموجود عندك يُقيَّم بسعر الشراء، والعجز بالدولار بسعر المبيع.</p>
+ <p class="err" id="rateErr" role="alert"></p>
+ <button class="primary" id="saveRatesBtn">حفظ الأسعار</button>`
+ :`<div class="sub">شراء: ${db.settings.usdBuy?esc(fmtNum(db.settings.usdBuy)):'غير محدد'} · مبيع: ${db.settings.usdSell?esc(fmtNum(db.settings.usdSell)):'غير محدد'}${db.settings.eurRate?' · يورو: '+esc(fmtNum(db.settings.eurRate)):''} ل.س (يعدّلها المستقبِل أو أمين الصندوق)</div>`}
+ </div>
+ ${themeHTML()}
+ <div class="card"><h3>تغيير الرمز الشخصي</h3>
+ ${isOwner()?`<p class="note">رمز المستقبِل يحدده الأخ صموئيل سمعان، ولا يُغيَّر من هنا. لطلب تعديله تواصل معه من «تواصل معنا».</p>`
+ :`<label>الرمز الحالي<input id="curPin" type="password" maxlength="30" autocomplete="current-password"></label>
+ <label>الرمز الجديد<input id="newPin" type="password" maxlength="30" autocomplete="new-password"></label>
+ <p class="err" id="pinErr" role="alert"></p>
+ <button class="primary" id="changePinBtn">تغيير الرمز</button>`}
+ </div>
+ ${standalone?'<p class="note">التطبيق مثبّت على هذا الجهاز.</p>':`<button class="primary" id="installBtn">تثبيت التطبيق على الشاشة الرئيسية</button><p class="note" id="installNote"></p>`}
+ <button class="danger" id="logoutBtn">تسجيل خروج</button>`;
+}
+
+/* ---------- ربط الشاشات ---------- */
+function bind(cur){
+ const backEl=document.getElementById('backBtn');
+ if(backEl)backEl.onclick=()=>back();
+ bindFilters();
+ const addIncome=document.getElementById('addIncomeBtn');
+ if(addIncome)addIncome.onclick=()=>nav('txForm',{type:'income'});
+ const addExpense=document.getElementById('addExpenseBtn');
+ if(addExpense)addExpense.onclick=()=>nav('txForm',{type:'expense'});
+ document.querySelectorAll('[data-edit-tx]').forEach(el=>el.onclick=()=>nav('txForm',{id:el.dataset.editTx}));
+ document.querySelectorAll('[data-del-tx]').forEach(el=>el.onclick=()=>guard('delTx'+el.dataset.delTx,el,async()=>{
+  if(!canEditFinance()){toast('اطلاع فقط، لا حذف.','err');return}
+  const t=db.transactions.find(x=>x.id===el.dataset.delTx);
+  if(!t){render(true);return}
+  if(!confirm('حذف حركة '+(t.type==='income'?'الوارد':'المصروف')+' «'+t.category+'» بمبلغ '+fmtMoney(t.amount,t.currency)+'؟'))return;
+  await syncFromRemote();
+  db.transactions=db.transactions.filter(x=>x.id!==t.id);
+  db.deletedTransactions.push({id:t.id,at:nowISO()});
+  await saveAndReport(el,'تم حذف الحركة.');render(true);
+ }));
+ document.querySelectorAll('[data-open-debt]').forEach(el=>el.onclick=()=>nav('debtDetail',{id:el.dataset.openDebt}));
+ // نموذج حركة
+ const txType=document.getElementById('txType');
+ if(txType)txType.onchange=()=>{
+  const cats=txType.value==='income'?INCOME_CATS:EXPENSE_CATS;
+  const sel=document.getElementById('txCategory');
+  if(sel)sel.innerHTML=cats.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
+ };
+ const saveTx=document.getElementById('saveTxBtn');
+ if(saveTx)saveTx.onclick=()=>guard('saveTx',saveTx,async()=>{
+  if(!canEditFinance()){toast('اطلاع فقط، لا تسجيل.','err');return}
+  const err=document.getElementById('txErr');
+  const type=document.getElementById('txType').value;
+  const category=document.getElementById('txCategory').value;
+  const amount=parseAmount(document.getElementById('txAmount').value);
+  const currency=document.getElementById('txCurrency').value;
+  const date=document.getElementById('txDate').value;
+  const person=document.getElementById('txPerson').value.trim();
+  const note=document.getElementById('txNote').value.trim();
+  if(!(amount>0)){err.textContent='اكتب مبلغًا صحيحًا أكبر من صفر.';return}
+  if(!validDate(date)){err.textContent='اختر تاريخًا صحيحًا.';return}
+  const existingTx=cur.id?db.transactions.find(x=>x.id===cur.id):null;
+  if(!(type==='income'?INCOME_CATS:EXPENSE_CATS).includes(category)&&!(existingTx&&existingTx.category===category)){err.textContent='اختر بندًا صحيحًا.';return}
+  await syncFromRemote();
+  const now=nowISO();
+  if(cur.id){
+   const t=db.transactions.find(x=>x.id===cur.id);
+   if(!t){toast('هذه الحركة لم تعد موجودة.','warn');stack=[{screen:'transactions'}];render();return}
+   Object.assign(t,{type:type,category:category,amount:amount,currency:currency,date:date,person:person,note:note,_u:now});
+  }else{
+   db.transactions.push({id:uid(),type:type,category:category,amount:amount,currency:currency,date:date,
+    person:person,note:note,createdByName:me()?me().name:'',createdAt:now,_u:now});
+  }
+  await saveAndReport(saveTx,cur.id?'تم حفظ تعديل الحركة.':'تم تسجيل الحركة.');
+  stack=[{screen:'transactions'}];render();
+ });
+ const delTx=document.getElementById('delTxBtn');
+ if(delTx)delTx.onclick=()=>guard('delTxForm',delTx,async()=>{
+  if(!canEditFinance()||!cur.id)return;
+  if(!confirm('حذف هذه الحركة نهائيًا؟'))return;
+  await syncFromRemote();
+  db.transactions=db.transactions.filter(x=>x.id!==cur.id);
+  db.deletedTransactions.push({id:cur.id,at:nowISO()});
+  await saveAndReport(delTx,'تم حذف الحركة.');
+  stack=[{screen:'transactions'}];render();
+ });
+ // الديون
+ const addDebt=document.getElementById('addDebtBtn');
+ if(addDebt)addDebt.onclick=()=>nav('debtForm',{});
+ document.querySelectorAll('[data-debt-filter]').forEach(b=>b.onclick=()=>{debtFilter=b.dataset.debtFilter;render(true)});
+ const saveDebt=document.getElementById('saveDebtBtn');
+ if(saveDebt)saveDebt.onclick=()=>guard('saveDebt',saveDebt,async()=>{
+  if(!canEditFinance()){toast('اطلاع فقط، لا تسجيل.','err');return}
+  const err=document.getElementById('debtErr');
+  const direction=document.getElementById('debtDirection').value;
+  const person=document.getElementById('debtPerson').value.trim();
+  const amount=parseAmount(document.getElementById('debtAmount').value);
+  const currency=document.getElementById('debtCurrency').value;
+  const date=document.getElementById('debtDate').value;
+  const dueDate=document.getElementById('debtDue').value;
+  const note=document.getElementById('debtNote').value.trim();
+  if(!person){err.textContent='اكتب اسم الشخص أو الجهة.';return}
+  if(!(amount>0)){err.textContent='اكتب مبلغًا صحيحًا أكبر من صفر.';return}
+  if(!validDate(date)){err.textContent='اختر تاريخ الدين.';return}
+  if(dueDate&&!validDate(dueDate)){err.textContent='تاريخ الاستحقاق غير صحيح.';return}
+  await syncFromRemote();
+  const now=nowISO();
+  let debtId=cur.id;
+  if(cur.id){
+   const d=db.debts.find(x=>x.id===cur.id);
+   if(!d){toast('هذا الدين لم يعد موجودًا.','warn');stack=[{screen:'debts'}];render();return}
+   if(amount<debtPaid(d)){err.textContent='المبلغ الأصلي أقل من مجموع الدفعات المسجلة ('+fmtMoney(debtPaid(d),d.currency)+'). صحّح المبلغ أو احذف دفعة أولًا.';render(true);const e2=document.getElementById('debtErr');if(e2)e2.textContent=err.textContent;return}
+   if(currency!==d.currency&&(d.payments||[]).length){const msg='لا تتغير عملة دين له دفعات مسجلة، حتى لا تُقرأ الدفعات بعملة غير عملتها. احذف الدفعات أولًا أو سجّل دينًا جديدًا بالعملة الصحيحة.';render(true);const e2=document.getElementById('debtErr');if(e2)e2.textContent=msg;toast(msg,'err');return}
+   Object.assign(d,{direction:direction,person:person,amount:amount,currency:currency,date:date,dueDate:dueDate,note:note,_u:now});
+  }else{
+   debtId=uid();
+   db.debts.push({id:debtId,direction:direction,person:person,amount:amount,currency:currency,date:date,
+    dueDate:dueDate,note:note,payments:[],deletedPayments:[],createdAt:now,_u:now});
+  }
+  await saveAndReport(saveDebt,cur.id?'تم حفظ تعديل الدين.':'تم تسجيل الدين.');
+  stack=[{screen:'debts'},{screen:'debtDetail',id:debtId}];render();
+ });
+ async function deleteDebt(id,btn){
+  if(!canEditFinance()){toast('اطلاع فقط، لا حذف.','err');return}
+  const d=db.debts.find(x=>x.id===id);
+  if(!d){render(true);return}
+  if(!confirm('حذف دين «'+d.person+'» ودفعاته نهائيًا؟'))return;
+  await syncFromRemote();
+  db.debts=db.debts.filter(x=>x.id!==id);
+  db.deletedDebts.push({id:id,at:nowISO()});
+  await saveAndReport(btn,'تم حذف الدين.');
+  stack=[{screen:'debts'}];render();
+ }
+ const delDebt=document.getElementById('delDebtBtn');
+ if(delDebt)delDebt.onclick=()=>guard('delDebt',delDebt,()=>deleteDebt(cur.id,delDebt));
+ const delDebt2=document.getElementById('delDebtBtn2');
+ if(delDebt2)delDebt2.onclick=()=>guard('delDebt2',delDebt2,()=>deleteDebt(cur.id,delDebt2));
+ const editDebt=document.getElementById('editDebtBtn');
+ if(editDebt)editDebt.onclick=()=>nav('debtForm',{id:cur.id});
+ const addPay=document.getElementById('addPayBtn');
+ if(addPay)addPay.onclick=()=>guard('addPay',addPay,async()=>{
+  if(!canEditFinance()){toast('اطلاع فقط، لا تسجيل.','err');return}
+  const err=document.getElementById('payErr');
+  const amount=parseAmount(document.getElementById('payAmount').value);
+  const date=document.getElementById('payDate').value;
+  const note=document.getElementById('payNote').value.trim();
+  if(!(amount>0)){err.textContent='اكتب مبلغ دفعة صحيحًا أكبر من صفر.';return}
+  if(!validDate(date)){err.textContent='اختر تاريخ الدفعة.';return}
+  await syncFromRemote();
+  const d=db.debts.find(x=>x.id===cur.id);
+  if(!d){toast('هذا الدين لم يعد موجودًا.','warn');stack=[{screen:'debts'}];render();return}
+  if(amount>debtRemaining(d)+0.001){
+   const msg='الدفعة أكبر من المتبقي ('+fmtMoney(debtRemaining(d),d.currency)+'). صحّح المبلغ.';
+   render(true);const e2=document.getElementById('payErr');if(e2)e2.textContent=msg;toast(msg,'err');return;
+  }
+  const now=nowISO();
+  d.payments.push({id:uid(),amount:amount,date:date,note:note,_u:now});
+  d._u=now;
+  await saveAndReport(addPay,debtRemaining(d)<=0?'تم تسجيل الدفعة، وسُدّد الدين كاملًا ✓':'تم تسجيل الدفعة.');
+  render(true);
+ });
+ document.querySelectorAll('[data-del-pay]').forEach(el=>el.onclick=()=>guard('delPay'+el.dataset.delPay,el,async()=>{
+  if(!canEditFinance()){toast('اطلاع فقط، لا حذف.','err');return}
+  if(!confirm('حذف هذه الدفعة؟'))return;
+  await syncFromRemote();
+  const d=db.debts.find(x=>x.id===cur.id);
+  if(!d){stack=[{screen:'debts'}];render();return}
+  d.payments=d.payments.filter(p=>p.id!==el.dataset.delPay);
+  d.deletedPayments=d.deletedPayments||[];
+  d.deletedPayments.push({id:el.dataset.delPay,at:nowISO()});
+  d._u=nowISO();
+  await saveAndReport(el,'تم حذف الدفعة.');render(true);
+ }));
+ // الحسابات
+ const addAcc=document.getElementById('addAccountBtn');
+ if(addAcc)addAcc.onclick=()=>nav('accountForm',{});
+ document.querySelectorAll('[data-edit-acc]').forEach(el=>el.onclick=()=>nav('accountForm',{id:el.dataset.editAcc}));
+ document.querySelectorAll('[data-acc-invite]').forEach(el=>el.onclick=()=>{
+  const a=db.accounts.find(x=>x.id===el.dataset.accInvite);
+  if(a)copyText(accountInviteText(a),'نُسخت رسالة دعوة '+a.name+'، الصقها وأرسلها إليه.');
+ });
+ document.querySelectorAll('[data-toggle-acc]').forEach(el=>el.onclick=()=>guard('toggleAcc'+el.dataset.toggleAcc,el,async()=>{
+  if(!canManageAccounts())return;
+  await syncFromRemote();
+  const a=db.accounts.find(x=>x.id===el.dataset.toggleAcc);if(!a){render(true);return}
+  a.active=!a.active;a._u=nowISO();
+  await saveAndReport(el,a.active?'فُعّل حساب '+a.name+'.':'أُوقف حساب '+a.name+'، لن يقدر الدخول.');
+  render(true);
+ }));
+ document.querySelectorAll('[data-del-acc]').forEach(el=>el.onclick=()=>guard('delAcc'+el.dataset.delAcc,el,async()=>{
+  if(!canManageAccounts())return;
+  const a=db.accounts.find(x=>x.id===el.dataset.delAcc);
+  if(!a){render(true);return}
+  if(!confirm('حذف حساب '+a.name+' ('+ROLES[a.role]+') نهائيًا؟'))return;
+  await syncFromRemote();
+  db.accounts=db.accounts.filter(x=>x.id!==a.id);
+  db.deletedAccounts.push({id:a.id,at:nowISO()});
+  await saveAndReport(el,'تم حذف الحساب.');render(true);
+ }));
+ const genAcc=document.getElementById('genAccBtn');
+ if(genAcc)genAcc.onclick=()=>{
+  let code='';do{code=String(Math.floor(1000+Math.random()*9000))}while(db.accounts.some(a=>a.code===code)||(db.owner&&db.owner.code===code));
+  document.getElementById('accCode').value=code;
+  document.getElementById('accPin').value=String(Math.floor(1000+Math.random()*9000));
+  toast('وُلّد رقم تعريف ورمز، احفظهما لترسلهما لصاحب الحساب.');
+ };
+ const saveAcc=document.getElementById('saveAccBtn');
+ if(saveAcc)saveAcc.onclick=()=>guard('saveAcc',saveAcc,async()=>{
+  if(!canManageAccounts()){toast('إدارة الحسابات للمستقبِل فقط.','err');return}
+  const err=document.getElementById('accErr');
+  const name=document.getElementById('accName').value.trim();
+  const role=document.getElementById('accRole').value;
+  const code=document.getElementById('accCode').value.trim();
+  const pin=document.getElementById('accPin').value.trim();
+  if(!name||!code||!pin){err.textContent='املأ الاسم ورقم التعريف والرمز.';return}
+  if(!ROLES[role]){err.textContent='اختر صفة صحيحة.';return}
+  if(pin.length<4){err.textContent='الرمز قصير، اختر 4 خانات على الأقل.';return}
+  await syncFromRemote();
+  if(db.owner&&db.owner.code===code){render(true);const e2=document.getElementById('accErr');if(e2)e2.textContent='رقم التعريف هذا للمستقبِل، اختر رقمًا آخر.';return}
+  if(db.accounts.some(a=>a.id!==cur.id&&a.code===code)){render(true);const e2=document.getElementById('accErr');if(e2)e2.textContent='رقم التعريف مستعمل لحساب آخر.';return}
+  const now=nowISO();
+  if(cur.id){
+   const a=db.accounts.find(x=>x.id===cur.id);
+   if(!a){toast('هذا الحساب لم يعد موجودًا.','warn');stack=[{screen:'accounts'}];render();return}
+   const oldName=a.name;
+   Object.assign(a,{name:name,role:role,code:code,pin:pin,_u:now});
+   if(role==='treasurer'&&db.settings.treasurerName===oldName){db.settings.treasurerName=name;db.settings._u=now}
+  }else{
+   db.accounts.push({id:uid(),name:name,role:role,code:code,pin:pin,active:true,joinedAt:null,lastLogin:null,_u:now});
+  }
+  // أول أمين صندوق يُدخله المستقبِل يصير اسمه اسم أمين الصندوق الظاهر، ما لم يكن حدّده من الإعدادات
+  if(role==='treasurer'&&!db.settings.treasurerName){db.settings.treasurerName=name;db.settings._u=now}
+  await saveAndReport(saveAcc,cur.id?'تم حفظ تعديل الحساب.':'تمت إضافة حساب '+name+' بصفة '+ROLES[role]+'. انسخ رسالة دعوته وأرسلها إليه.');
+  stack=[{screen:'accounts'}];render();
+ });
+ // التقارير والتصدير
+ const pdf=document.getElementById('exportPdfBtn');
+ if(pdf)pdf.onclick=()=>exportPDF();
+ const csv=document.getElementById('exportCsvBtn');
+ if(csv)csv.onclick=()=>exportCSV();
+ const backup=document.getElementById('backupBtn');
+ if(backup)backup.onclick=()=>backupJSON();
+ const restore=document.getElementById('restoreFile');
+ if(restore)restore.onchange=()=>{
+  const file=restore.files&&restore.files[0];
+  if(!file)return;
+  if(!canEditFinance()){toast('الاستعادة للمستقبِل أو أمين الصندوق فقط.','err');return}
+  const reader=new FileReader();
+  reader.onload=async()=>{
+   const err=document.getElementById('restoreErr');
+   try{
+    const payload=JSON.parse(String(reader.result||''));
+    const data=payload&&payload.data?payload.data:payload;
+    if(!data||typeof data!=='object'||!Array.isArray(data.transactions))throw new Error('bad');
+    if(!confirm('استعادة هذه النسخة؟ ستستبدل الحركات والديون والحسابات والإعدادات الحالية، وتبقى هوية الكنيسة أو الفعالية والمستقبِل كما هي.'))return;
+    await syncFromRemote();
+    const session=db.session,owner=db.owner,church=db.settings.churchName;
+    const restored=normalize(data);
+    restored.owner=owner;
+    if(owner)restored.accounts=restored.accounts.filter(a=>a.code!==owner.code);
+    restored.settings.churchName=church||churchName();
+    restored.session=session;
+    restored._rev=(db._rev||0)+1;
+    db=restored;persist();
+    const ok=await save(true);
+    toast(ok?'تمت استعادة النسخة الاحتياطية ومزامنتها.':'استُعيدت على الجهاز، وستتم المزامنة عند عودة الاتصال.',ok?'ok':'warn');
+    stack=[{screen:'home'}];render();
+   }catch(e){
+    if(err)err.textContent='هذا الملف ليس نسخة احتياطية صحيحة من تطبيق صندوق الكنيسة.';
+    toast('تعذّرت الاستعادة: الملف غير صحيح.','err');
+   }
+  };
+  reader.readAsText(file);
+ };
+ // الإعدادات
+ const copyLink=document.getElementById('copyChurchLinkBtn');
+ if(copyLink)copyLink.onclick=()=>copyText(currentChurchLink(),'نُسخ الرابط الخاص بـ'+churchName()+'.');
+ const shareLink=document.getElementById('shareChurchLinkBtn');
+ if(shareLink)shareLink.onclick=async()=>{
+  const url=currentChurchLink();
+  if(navigator.share){try{await navigator.share({title:APP_NAME+' — '+churchName(),text:'تطبيق '+APP_NAME+' لصندوق '+churchName(),url:url});return}catch(e){if(e&&e.name==='AbortError')return}}
+  await copyText(url,'نُسخ الرابط الخاص، الصقه وأرسله لأصحاب الحسابات عندك.');
+ };
+ const saveTreasurer=document.getElementById('saveTreasurerNameBtn');
+ if(saveTreasurer)saveTreasurer.onclick=()=>guard('saveTreasurer',saveTreasurer,async()=>{
+  if(!isOwner()){toast('اسم أمين الصندوق يعدّله المستقبِل فقط.','err');return}
+  const name=document.getElementById('treasurerNameInput').value.trim();
+  await syncFromRemote();
+  const fallback=db.accounts.find(a=>a.role==='treasurer'&&a.active);
+  db.settings.treasurerName=name||(fallback?fallback.name:'');db.settings._u=nowISO();
+  await saveAndReport(saveTreasurer,db.settings.treasurerName?'حُفظ اسم أمين الصندوق: '+db.settings.treasurerName+'، ويظهر في الترويسة والتقارير.':'لا اسم أمين صندوق ظاهر بعد؛ أضف حساب أمين صندوق أو اكتب اسمه هنا.');
+  render(true);
+ });
+ const saveRates=document.getElementById('saveRatesBtn');
+ if(saveRates)saveRates.onclick=()=>guard('saveRates',saveRates,async()=>{
+  if(!canEditFinance()){toast('الأسعار يعدّلها المستقبِل أو أمين الصندوق فقط.','err');return}
+  const err=document.getElementById('rateErr');
+  const buy=parseAmount(document.getElementById('usdBuyInput').value||'0');
+  const sell=parseAmount(document.getElementById('usdSellInput').value||'0');
+  const eur=parseAmount(document.getElementById('eurRateInput').value||'0');
+  if(!(buy>=0)||!(sell>=0)||!(eur>=0)){err.textContent='اكتب أسعارًا صحيحة، أو اتركها فارغة.';return}
+  if(buy>0&&sell>0&&sell<buy){err.textContent='سعر المبيع عادة أعلى من سعر الشراء. راجع الرقمين.';return}
+  await syncFromRemote();
+  db.settings.usdBuy=buy||0;db.settings.usdSell=sell||0;db.settings.eurRate=eur||0;db.settings._u=nowISO();
+  await saveAndReport(saveRates,'حُفظت أسعار الدولار واليورو اليدوية.');
+  render(true);
+ });
+ bindTheme();
+ const changePin=document.getElementById('changePinBtn');
+ if(changePin)changePin.onclick=()=>guard('changePin',changePin,async()=>{
+  const curPin=document.getElementById('curPin').value.trim(),newPin=document.getElementById('newPin').value.trim();
+  const perr=document.getElementById('pinErr');const m=me();
+  if(!m)return;
+  if(isOwner()){perr.textContent='رمز المستقبِل من الأخ صموئيل سمعان وحده.';return}
+  if(curPin!==m.pin){perr.textContent='الرمز الحالي غير صحيح.';toast('الرمز الحالي غير صحيح.','err');return}
+  if(newPin.length<4){perr.textContent='الرمز الجديد قصير، اختر 4 خانات على الأقل.';toast('الرمز الجديد قصير.','err');return}
+  await syncFromRemote();
+  const acc=db.accounts.find(a=>a.id===db.session.id);
+  if(!acc){render();return}
+  acc.pin=newPin;acc._u=nowISO();
+  if(db.session)db.session.pin=newPin;
+  await saveAndReport(changePin,'تم تغيير الرمز بنجاح.');render(true);
+ });
+ const inst=document.getElementById('installBtn');
+ if(inst)inst.onclick=async()=>{
+  if(installPrompt){installPrompt.prompt();await installPrompt.userChoice;installPrompt=null;render(true)}
+  else document.getElementById('installNote').textContent='من قائمة المتصفح اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية».';
+ };
+ const out=document.getElementById('logoutBtn');
+ if(out)out.onclick=()=>guard('logout',out,async()=>{
+  db.session=null;persist();
+  authGate=null;authError='';stack=[{screen:'home'}];
+  closeChurch();render();
+  toast('تم تسجيل الخروج.');
+ });
+}
+/* ---------- التهيئة ---------- */
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){refreshChurchFromRegistry();syncFromRemote()}});
+window.addEventListener('online',()=>{refreshChurchFromRegistry();syncFromRemote()});
+render();
+initAppUpdate();
+if(churchCtx&&churchCtx.churchName)applyChurchIdentity(churchCtx);
+loadRegistry().then(async()=>{resolveLinkChurch();if(churchCtx&&me())await refreshChurchFromRegistry();if(!me()&&!(founderSession&&!linkChurchSlug))render(true)});
+if(ROW_ID&&me())syncFromRemote();
+setInterval(()=>{
+ const cur=stack[stack.length-1];
+ if(ROW_ID&&me()&&cur.screen!=='txForm'&&cur.screen!=='debtForm'&&cur.screen!=='accountForm'){refreshChurchFromRegistry();syncFromRemote()}
+},15000);
