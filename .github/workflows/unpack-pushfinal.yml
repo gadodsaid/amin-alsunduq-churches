@@ -1,4 +1,4 @@
-name: unpack-pushfinal
+name: unpack-audit
 on:
   workflow_dispatch:
 permissions:
@@ -8,26 +8,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Publish package replace only
+      - name: Inspect package
         run: |
           set -e
+          ls -l amin-alsunduq-churches-pwa-v1-audit.zip
+          sha256sum amin-alsunduq-churches-pwa-v1-audit.zip
           rm -rf /tmp/pkg && mkdir -p /tmp/pkg
-          unzip -o amin-alsunduq-churches-pwa-v1-pushfinal.zip -d /tmp/pkg >/dev/null
+          unzip -o amin-alsunduq-churches-pwa-v1-audit.zip -d /tmp/pkg >/dev/null
           echo "===FILES==="
           find /tmp/pkg -type f | sort
           echo "===FINGERPRINT==="
-          sed -n '16,30p' /tmp/pkg/app.js
-          grep -n "APP_VERSION.*=.*1" /tmp/pkg/app.js
-          grep -n "APP_MARK\|APP_BUILD" /tmp/pkg/app.js | head
-          echo "===FUNCTION==="
-          sha256sum /tmp/pkg/supabase/functions/church-apps-push/index.ts
-          wc -lc /tmp/pkg/supabase/functions/church-apps-push/index.ts
-          cp -a /tmp/pkg/. ./
-          rm -f amin-alsunduq-churches-pwa-v1-pushfinal.zip
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git status --short
-          git diff --cached --stat
-          git commit -m "Publish pushfinal package v1 replace only"
-          git push
+          grep -n "APP_VERSION\|APP_MARK\|APP_BUILD" /tmp/pkg/app.js | head -20
+          grep -Eq "APP_VERSION[[:space:]]*=[[:space:]]*1([^0-9]|$)" /tmp/pkg/app.js
+          echo "===SIZES==="
+          find /tmp/pkg -type f -exec wc -c {} + | sort -k2
