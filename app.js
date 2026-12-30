@@ -26,7 +26,7 @@ function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=9; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
+const APP_BUILD=10; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
 const APP_UPDATE_PENDING_KEY='amin-alsunduq-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -543,7 +543,7 @@ const CURRENCIES={SYP:{label:'ليرة سورية',symbol:'ل.س'},USD:{label:'�
 const ROLES={treasurer:'أمين الصندوق',pastor:'راعٍ',assistant:'راعٍ مساعد'};
 const MONTHS_AR=['كانون الثاني','شباط','آذار','نيسان','أيار','حزيران','تموز','آب','أيلول','تشرين الأول','تشرين الثاني','كانون الأول'];
 function seed(){return {owner:null,accounts:[],deletedAccounts:[],transactions:[],deletedTransactions:[],debts:[],deletedDebts:[],pushRequests:[],
- settings:{churchName:'',treasurerName:'',usdBuy:0,usdSell:0,eurRate:0,_u:null},session:null,_rev:0}}
+ settings:{churchName:'',treasurerName:'',usdBuy:0,usdSell:0,eurRate:0,usdRateMode:'auto',_u:null},session:null,_rev:0}}
 function todayStr(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
 function currentMonth(){return todayStr().slice(0,7)}
 function validMonth(m){return /^\d{4}-(0[1-9]|1[0-2])$/.test(m||'')}
@@ -601,6 +601,7 @@ function normalize(d){
  out.settings.usdBuy=Number(out.settings.usdBuy)||0;
  out.settings.usdSell=Number(out.settings.usdSell)||0;
  out.settings.eurRate=Number(out.settings.eurRate)||0;
+ out.settings.usdRateMode=out.settings.usdRateMode==='manual'?'manual':'auto';
  if(typeof out._rev!=='number')out._rev=0;
  return out;
 }
@@ -868,19 +869,82 @@ function totalsByCurrency(list){
  return out;
 }
 function currentTotals(){return totalsByCurrency(db.transactions)}
+
+/* سعر الدولار التلقائي من موقع الليرة اليوم (sp-today.com)، سوريا - عام.
+   يُحفظ على الجهاز فقط، والتعديل اليدوي باقٍ في الإعدادات: الوضع
+   التلقائي يستعمل سعر الموقع متى توفر، وإن تعذّر الجلب يرجع لليدوي. */
+const USD_AUTO_KEY='amin-alsunduq-churches-usd-auto';
+let autoUsdRate=null;try{autoUsdRate=JSON.parse(localStorage.getItem(USD_AUTO_KEY)||'null')}catch(e){}
+let autoUsdFetching=false,autoUsdLastTry=0,autoUsdError='';
+function effectiveRates(){
+ const st=db.settings||{};
+ if(st.usdRateMode!=='manual'&&autoUsdRate&&autoUsdRate.buy>0&&autoUsdRate.sell>0)
+  return {buy:autoUsdRate.buy,sell:autoUsdRate.sell,eur:st.eurRate||0,auto:true,at:autoUsdRate.at||null};
+ return {buy:st.usdBuy||0,sell:st.usdSell||0,eur:st.eurRate||0,auto:false,at:null};
+}
+function rateSourceLabel(){
+ const r=effectiveRates();
+ if(r.auto)return 'تلقائي من موقع الليرة اليوم'+(r.at?' · آخر تحديث '+new Date(r.at).toLocaleString('ar-SY',{dateStyle:'short',timeStyle:'short'}):'');
+ return (db.settings&&db.settings.usdRateMode!=='manual')?'يدوي (تعذّر جلب سعر الليرة اليوم بعد)':'يدوي';
+}
+function parseSpTodayUsd(html){
+ const text=String(html||'').replace(/<script[\s\S]*?<\/script>/gi,' ').replace(/<style[\s\S]*?<\/style>/gi,' ')
+  .replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/(\d+\.\d{2})(\d{1,3},\d{3})/g,'$1 $2').replace(/\s+/g,' ');
+ const i=text.search(/\bUSD\b/);if(i<0)return null;
+ const seg=text.slice(i,i+500);
+ const nums=(seg.match(/[0-9][0-9,]*(?:\.[0-9]+)?/g)||[]).map(x=>Number(x.replace(/,/g,''))).filter(x=>x>0);
+ const old=nums.filter(x=>x>=1000&&x<=60000);
+ let buy,sell;
+ if(old.length>=2){buy=old[0];sell=old[1]}
+ else{const nw=nums.filter(x=>x>=50&&x<=600);if(nw.length<2)return null;buy=Math.round(nw[0]*100);sell=Math.round(nw[1]*100)}
+ if(!(buy>=5000&&sell>=buy&&sell-buy<=2000))return null;
+ return {buy:buy,sell:sell};
+}
+async function fetchTextTimeout(url,ms){
+ const ctl=('AbortController' in window)?new AbortController():null;
+ const timer=ctl?setTimeout(()=>ctl.abort(),ms||12000):null;
+ try{const res=await fetch(url,{cache:'no-store',signal:ctl?ctl.signal:undefined});
+  if(!res.ok)throw new Error('HTTP '+res.status);return await res.text()}
+ finally{if(timer)clearTimeout(timer)}
+}
+async function refreshAutoUsd(force){
+ if(autoUsdFetching)return false;
+ if(!force&&Date.now()-autoUsdLastTry<5*60*1000)return false;
+ if(!force&&autoUsdRate&&autoUsdRate.at&&Date.now()-new Date(autoUsdRate.at).getTime()<30*60*1000)return false;
+ autoUsdFetching=true;autoUsdLastTry=Date.now();
+ const target='https://sp-today.com/currencies';
+ const urls=[target,'https://api.allorigins.win/raw?url='+encodeURIComponent(target),'https://test.sp-today.com/currencies'];
+ try{
+  for(const url of urls){
+   try{
+    const parsed=parseSpTodayUsd(await fetchTextTimeout(url,12000));
+    if(parsed){
+     const changed=!autoUsdRate||autoUsdRate.buy!==parsed.buy||autoUsdRate.sell!==parsed.sell;
+     autoUsdRate={buy:parsed.buy,sell:parsed.sell,at:new Date().toISOString(),source:'sp-today.com'};
+     autoUsdError='';
+     try{localStorage.setItem(USD_AUTO_KEY,JSON.stringify(autoUsdRate))}catch(e){}
+     if(changed&&me())render(true);
+     return true;
+    }
+   }catch(e){}
+  }
+  autoUsdError='تعذّر جلب سعر الدولار من موقع الليرة اليوم الآن؛ يُستعمل السعر اليدوي حتى يعود الاتصال.';
+  return false;
+ }finally{autoUsdFetching=false}
+}
 function unifiedNet(totals){
  // الصافي الموحّد بالليرة: الدولار الموجود يُقيَّم بسعر الشراء (بيع ما عندك)،
  // والعجز بالدولار يُقيَّم بسعر المبيع (شراء ما ينقصك). اليورو بسعره اليدوي.
- const s=db.settings;
+ const s=effectiveRates();
  const usd=totals.USD?totals.USD.net:0;
  const eur=totals.EUR?totals.EUR.net:0;
  const missing=[];
  let total=totals.SYP?totals.SYP.net:0;
- if(usd>0){if(s.usdBuy>0)total+=usd*s.usdBuy;else missing.push('سعر شراء الدولار')}
- else if(usd<0){if(s.usdSell>0)total+=usd*s.usdSell;else missing.push('سعر مبيع الدولار')}
- if(eur!==0){if(s.eurRate>0)total+=eur*s.eurRate;else missing.push('سعر اليورو')}
+ if(usd>0){if(s.buy>0)total+=usd*s.buy;else missing.push('سعر شراء الدولار')}
+ else if(usd<0){if(s.sell>0)total+=usd*s.sell;else missing.push('سعر مبيع الدولار')}
+ if(eur!==0){if(s.eur>0)total+=eur*s.eur;else missing.push('سعر اليورو')}
  return {total:total,missing:missing,
-  usdApprox:(s.usdSell>0&&!missing.length)?total/s.usdSell:null};
+  usdApprox:(s.sell>0&&!missing.length)?total/s.sell:null};
 }
 function debtPaid(d){return (d.payments||[]).reduce((s,p)=>s+p.amount,0)}
 function debtRemaining(d){return Math.round((d.amount-debtPaid(d))*100)/100}
@@ -1812,11 +1876,11 @@ function totalsCardsHTML(totals,title){
  return `<h3>${esc(title)}</h3><div class="stats">
  ${Object.keys(CURRENCIES).map(c=>`<div class="card stat"><b class="${totals[c].net<0?'amountOut':'amountIn'}">${esc(fmtMoney(totals[c].net,c))}</b><span>الصافي الحالي — ${CURRENCIES[c].label}</span><span>وارد ${esc(fmtNum(totals[c].income))} · مصروف ${esc(fmtNum(totals[c].expense))}</span></div>`).join('')}
  </div>
- <div class="card"><div class="sub">الصافي الموحّد بالليرة السورية بسعر الدولار اليدوي</div>
+ <div class="card"><div class="sub">الصافي الموحّد بالليرة السورية بسعر الدولار ${esc(rateSourceLabel())}</div>
  ${uni.missing.length?`<p class="note">حدّد ${esc(uni.missing.join(' و'))} من الإعدادات ليظهر الصافي الموحّد بدقة.</p>`
   :`<div class="bigNet ${uni.total<0?'amountOut':'amountIn'}">${esc(fmtMoney(uni.total,'SYP'))}</div>
     ${uni.usdApprox!==null?`<div class="sub">يعادل تقريبًا ${esc(fmtMoney(uni.usdApprox,'USD'))} بسعر مبيع الدولار</div>`:''}`}
- <div class="sub">سعر الدولار: شراء ${db.settings.usdBuy?esc(fmtNum(db.settings.usdBuy)):'غير محدد'} · مبيع ${db.settings.usdSell?esc(fmtNum(db.settings.usdSell)):'غير محدد'} ل.س${db.settings.eurRate?' · اليورو '+esc(fmtNum(db.settings.eurRate))+' ل.س':''}</div></div>`;
+ <div class="sub">سعر الدولار: شراء ${effectiveRates().buy?esc(fmtNum(effectiveRates().buy)):'غير محدد'} · مبيع ${effectiveRates().sell?esc(fmtNum(effectiveRates().sell)):'غير محدد'} ل.س${db.settings.eurRate?' · اليورو '+esc(fmtNum(db.settings.eurRate))+' ل.س':''}</div></div>`;
 }
 function txCardHTML(t,showActions){
  const inc=t.type==='income';
@@ -2100,7 +2164,7 @@ function reportPdfHTML(){
  <table><thead><tr><th>العملة</th><th>الوارد</th><th>المصروف</th><th>الصافي الحالي</th></tr></thead><tbody>
  ${Object.keys(CURRENCIES).map(c=>`<tr><td>${CURRENCIES[c].label}</td><td class="in">${esc(fmtNum(current[c].income))}</td><td class="out">${esc(fmtNum(current[c].expense))}</td><td>${esc(fmtNum(current[c].net))}</td></tr>`).join('')}
  </tbody></table>
- <p class="sub">الصافي الموحّد بالليرة بسعر الدولار اليدوي (شراء ${db.settings.usdBuy?esc(fmtNum(db.settings.usdBuy)):'—'} · مبيع ${db.settings.usdSell?esc(fmtNum(db.settings.usdSell)):'—'}): ${uni.missing.length?'غير مكتمل، ينقص '+esc(uni.missing.join(' و')):esc(fmtMoney(uni.total,'SYP'))}</p>
+ <p class="sub">الصافي الموحّد بالليرة بسعر الدولار ${esc(rateSourceLabel())} (شراء ${effectiveRates().buy?esc(fmtNum(effectiveRates().buy)):'—'} · مبيع ${effectiveRates().sell?esc(fmtNum(effectiveRates().sell)):'—'}): ${uni.missing.length?'غير مكتمل، ينقص '+esc(uni.missing.join(' و')):esc(fmtMoney(uni.total,'SYP'))}</p>
  <h2>الوارد بحسب البند</h2>
  <table><thead><tr><th>البند</th><th>المجموع</th></tr></thead><tbody>
  ${categoryBreakdown(list,'income').map(r=>`<tr><td>${esc(r.category)}</td><td class="in">${esc(fmtMoney(r.total,r.currency))}</td></tr>`).join('')||'<tr><td colspan="2">لا وارد</td></tr>'}
@@ -2142,16 +2206,20 @@ function settingsHTML(){
  <div class="sub">الرابط الخاص: <span dir="ltr">${esc(currentChurchLink())}</span></div>
  <div class="row"><button class="small" id="copyChurchLinkBtn">نسخ الرابط الخاص</button><button class="small" id="shareChurchLinkBtn">مشاركة الرابط الخاص</button></div>
  </div>
- <div class="card"><h3>سعر الدولار اليدوي (ليرة لكل دولار)</h3>
+ <div class="card"><h3>سعر الدولار (ليرة لكل دولار)</h3>
+ <div class="sub">المستعمل الآن: شراء ${effectiveRates().buy?esc(fmtNum(effectiveRates().buy)):'غير محدد'} · مبيع ${effectiveRates().sell?esc(fmtNum(effectiveRates().sell)):'غير محدد'} ل.س — ${esc(rateSourceLabel())}</div>
+ ${autoUsdError?`<p class="err">${esc(autoUsdError)}</p>`:''}
+ <div class="row"><button class="small" id="refreshUsdBtn">تحديث سعر الدولار الآن من الليرة اليوم</button></div>
  ${canEditFinance()?`<div class="filterGrid">
+ <label>مصدر سعر الدولار<select id="usdRateModeInput"><option value="auto" ${db.settings.usdRateMode!=='manual'?'selected':''}>تلقائي من موقع الليرة اليوم</option><option value="manual" ${db.settings.usdRateMode==='manual'?'selected':''}>يدوي</option></select></label>
  <label>سعر الشراء<input id="usdBuyInput" inputmode="decimal" value="${db.settings.usdBuy?esc(db.settings.usdBuy):''}" placeholder="مثال: 11000"></label>
  <label>سعر المبيع<input id="usdSellInput" inputmode="decimal" value="${db.settings.usdSell?esc(db.settings.usdSell):''}" placeholder="مثال: 11100"></label>
  <label>سعر اليورو (ليرة لكل يورو)<input id="eurRateInput" inputmode="decimal" value="${db.settings.eurRate?esc(db.settings.eurRate):''}" placeholder="اختياري"></label>
  </div>
- <p class="note">الصافي الموحّد: الدولار الموجود عندك يُقيَّم بسعر الشراء، والعجز بالدولار بسعر المبيع.</p>
+ <p class="note">التلقائي يأتي من موقع الليرة اليوم (sp-today.com، سوريا - عام) ويتحدث عند فتح التطبيق وكل نصف ساعة، والقيمة بالليرة القديمة. اليدوي يبقى محفوظًا ويُستعمل عند اختيار «يدوي» أو تعذّر جلب السعر التلقائي. الصافي الموحّد: الدولار الموجود عندك يُقيَّم بسعر الشراء، والعجز بالدولار بسعر المبيع.</p>
  <p class="err" id="rateErr" role="alert"></p>
  <button class="primary" id="saveRatesBtn">حفظ الأسعار</button>`
- :`<div class="sub">شراء: ${db.settings.usdBuy?esc(fmtNum(db.settings.usdBuy)):'غير محدد'} · مبيع: ${db.settings.usdSell?esc(fmtNum(db.settings.usdSell)):'غير محدد'}${db.settings.eurRate?' · يورو: '+esc(fmtNum(db.settings.eurRate)):''} ل.س (يعدّلها المستقبِل أو أمين الصندوق)</div>`}
+ :`<div class="sub">يدويًا شراء: ${db.settings.usdBuy?esc(fmtNum(db.settings.usdBuy)):'غير محدد'} · مبيع: ${db.settings.usdSell?esc(fmtNum(db.settings.usdSell)):'غير محدد'}${db.settings.eurRate?' · يورو: '+esc(fmtNum(db.settings.eurRate)):''} ل.س (يعدّلها المستقبِل أو أمين الصندوق)</div>`}
  </div>
  ${themeHTML()}
  <div class="card"><h3>تغيير الرمز الشخصي</h3>
@@ -2465,6 +2533,12 @@ function bind(cur){
   await saveAndReport(saveTreasurer,db.settings.treasurerName?'حُفظ اسم أمين الصندوق: '+db.settings.treasurerName+'، ويظهر في الترويسة والتقارير.':'لا اسم أمين صندوق ظاهر بعد؛ أضف حساب أمين صندوق أو اكتب اسمه هنا.');
   render(true);
  });
+ const refreshUsd=document.getElementById('refreshUsdBtn');
+ if(refreshUsd)refreshUsd.onclick=()=>guard('refreshUsd',refreshUsd,async()=>{
+  const ok=await refreshAutoUsd(true);
+  toast(ok?'حُدّث سعر الدولار من موقع الليرة اليوم: شراء '+fmtNum(autoUsdRate.buy)+' · مبيع '+fmtNum(autoUsdRate.sell)+' ل.س':'تعذّر جلب سعر الدولار من موقع الليرة اليوم الآن؛ بقي السعر السابق أو اليدوي.',ok?'ok':'err');
+  render(true);
+ });
  const saveRates=document.getElementById('saveRatesBtn');
  if(saveRates)saveRates.onclick=()=>guard('saveRates',saveRates,async()=>{
   if(!canEditFinance()){toast('الأسعار يعدّلها المستقبِل أو أمين الصندوق فقط.','err');return}
@@ -2475,8 +2549,10 @@ function bind(cur){
   if(!(buy>=0)||!(sell>=0)||!(eur>=0)){err.textContent='اكتب أسعارًا صحيحة، أو اتركها فارغة.';return}
   if(buy>0&&sell>0&&sell<buy){err.textContent='سعر المبيع عادة أعلى من سعر الشراء. راجع الرقمين.';return}
   await syncFromRemote();
-  db.settings.usdBuy=buy||0;db.settings.usdSell=sell||0;db.settings.eurRate=eur||0;db.settings._u=nowISO();
-  await saveAndReport(saveRates,'حُفظت أسعار الدولار واليورو اليدوية.');
+  db.settings.usdBuy=buy||0;db.settings.usdSell=sell||0;db.settings.eurRate=eur||0;
+  const modeEl=document.getElementById('usdRateModeInput');db.settings.usdRateMode=(modeEl&&modeEl.value==='manual')?'manual':'auto';db.settings._u=nowISO();
+  await saveAndReport(saveRates,db.settings.usdRateMode==='auto'?'حُفظت الأسعار اليدوية، وسعر الدولار المستعمل تلقائي من موقع الليرة اليوم.':'حُفظت أسعار الدولار واليورو اليدوية، وهي المستعملة الآن.');
+  if(db.settings.usdRateMode==='auto')refreshAutoUsd(true);
   render(true);
  });
  bindTheme();
@@ -2513,9 +2589,10 @@ function bind(cur){
  });
 }
 /* ---------- التهيئة ---------- */
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&me()){refreshChurchMeta();syncFromRemote().then(()=>processPendingPushRequests(false))}});
-window.addEventListener('online',()=>{if(me()){refreshChurchMeta();syncFromRemote().then(()=>processPendingPushRequests(false))}});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){refreshAutoUsd(false)}if(!document.hidden&&me()){refreshChurchMeta();syncFromRemote().then(()=>processPendingPushRequests(false))}});
+window.addEventListener('online',()=>{refreshAutoUsd(true);if(me()){refreshChurchMeta();syncFromRemote().then(()=>processPendingPushRequests(false))}});
 render();
+refreshAutoUsd(false);
 initAppUpdate();
 initOneSignalWithRetry(2).then(async OS=>{if(OS){refreshPushState(OS);if(pushState==='subscribed'&&me())await tagPushSubscription()}render(true)});
 if(churchCtx&&churchCtx.churchName)applyChurchIdentity(churchCtx);
@@ -2524,6 +2601,7 @@ if(linkChurchSlug)refreshLinkMeta().then(()=>{if(!me()&&!founderCreds)render(tru
 // ترحيل أي رمز واضح قديم في نسخة الجهاز المحلية وحذفه، دون عرضه
 migrateDbPins(db).then(changed=>{if(changed)persist()});
 setInterval(()=>{
+ refreshAutoUsd(false);
  if(pushState!=='subscribed'&&'Notification' in window&&pushSupported()){const p=Notification.permission;if(p!==pushState){pushState=p;render(true)}}
  const cur=stack[stack.length-1];
  if(ROW_ID&&me()&&cur.screen!=='txForm'&&cur.screen!=='debtForm'&&cur.screen!=='accountForm'){refreshChurchMeta();syncFromRemote().then(()=>processPendingPushRequests(false))}
