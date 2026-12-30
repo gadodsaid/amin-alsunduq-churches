@@ -21,7 +21,7 @@ function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=2; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
+const APP_BUILD=3; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
 const APP_UPDATE_PENDING_KEY='amin-alsunduq-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -109,7 +109,7 @@ async function fetchLatestAppBuild(){
 async function getAppUpdateRegistration(){
  if(!('serviceWorker' in navigator))return null;
  if(appUpdateRegistration)return appUpdateRegistration;
- const reg=await navigator.serviceWorker.register('sw.js',{scope:'./',updateViaCache:'none'});
+ const reg=await navigator.serviceWorker.register(appBasePath()+'OneSignalSDKWorker.js',{scope:appBasePath(),updateViaCache:'none'});
  appUpdateRegistration=reg;
  reg.addEventListener('updatefound',()=>{
   const worker=reg.installing;
@@ -337,7 +337,7 @@ const EXPENSE_CATS=['كهرباء وماء','صيانة','مساعدات محت�
 const CURRENCIES={SYP:{label:'ليرة سورية',symbol:'ل.س'},USD:{label:'دولار',symbol:'$'},EUR:{label:'يورو',symbol:'€'}};
 const ROLES={treasurer:'أمين الصندوق',pastor:'راعٍ',assistant:'راعٍ مساعد'};
 const MONTHS_AR=['كانون الثاني','شباط','آذار','نيسان','أيار','حزيران','تموز','آب','أيلول','تشرين الأول','تشرين الثاني','كانون الأول'];
-function seed(){return {owner:null,accounts:[],deletedAccounts:[],transactions:[],deletedTransactions:[],debts:[],deletedDebts:[],
+function seed(){return {owner:null,accounts:[],deletedAccounts:[],transactions:[],deletedTransactions:[],debts:[],deletedDebts:[],pushRequests:[],
  settings:{churchName:'',treasurerName:'',usdBuy:0,usdSell:0,eurRate:0,_u:null},session:null,_rev:0}}
 function todayStr(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
 function currentMonth(){return todayStr().slice(0,7)}
@@ -377,7 +377,7 @@ function normalize(d){
  out.transactions=out.transactions.filter(t=>t&&t.id&&(t.type==='income'||t.type==='expense')&&isFinite(Number(t.amount)))
   .map(t=>({id:String(t.id),type:t.type,category:String(t.category||'غيره'),amount:Math.abs(Number(t.amount)),
    currency:CURRENCIES[t.currency]?t.currency:'SYP',date:validDate(t.date)?t.date:todayStr(),
-   note:String(t.note||''),person:String(t.person||''),createdByName:String(t.createdByName||''),
+   note:String(t.note||''),person:String(t.person||''),createdByName:String(t.createdByName||''),createdByCode:String(t.createdByCode||''),
    createdAt:t.createdAt||null,_u:t._u||t.createdAt||null}));
  if(!Array.isArray(out.debts))out.debts=[];
  out.debts=out.debts.filter(x=>x&&x.id&&(x.direction==='toChurch'||x.direction==='byChurch')&&isFinite(Number(x.amount)))
@@ -387,7 +387,9 @@ function normalize(d){
    payments:(Array.isArray(x.payments)?x.payments:[]).filter(p=>p&&p.id&&isFinite(Number(p.amount)))
     .map(p=>({id:String(p.id),amount:Math.abs(Number(p.amount)),date:validDate(p.date)?p.date:todayStr(),note:String(p.note||''),_u:p._u||null})),
    deletedPayments:(Array.isArray(x.deletedPayments)?x.deletedPayments:[]).filter(p=>p&&p.id),
+   createdByName:String(x.createdByName||''),createdByCode:String(x.createdByCode||''),
    createdAt:x.createdAt||null,_u:x._u||x.createdAt||null}));
+ out.pushRequests=normalizePushRequests(out.pushRequests);
  if(!out.settings||typeof out.settings!=='object')out.settings=base.settings;
  out.settings.churchName=out.settings.churchName||'';
  out.settings.treasurerName=out.settings.treasurerName||'';
@@ -453,6 +455,7 @@ async function refreshChurchFromRegistry(){
  if(!churchCtx||!churchCtx.churchId)return true;
  const loaded=await loadRegistry();
  if(!loaded.ok)return true; // بلا اتصال تبقى الجلسة كما هي حتى يعود
+ if(!churchCtx)return true; // خرج المستخدم أثناء جلب السجل
  const church=registry.churches.find(c=>c.id===churchCtx.churchId);
  if(!church||!church.active){
   linkChurch=church||null;
@@ -543,6 +546,7 @@ function mergeInto(remote){
  // اسم الكنيسة/الفعالية يبقى من سجل المؤسس مهما جاء في أي نسخة
  out.settings.churchName=(linkChurch&&linkChurch.churchName)||(churchCtx&&churchCtx.churchName)||out.settings.churchName||'';
  if(out.owner&&linkChurch){out.owner.name=linkChurch.pastorName;out.owner.code=linkChurch.code;out.owner.pin=linkChurch.pin}
+ out.pushRequests=mergePushRequests(out.pushRequests,local.pushRequests);
  out.session=session;
  out._rev=Math.max(local._rev||0,out._rev||0);
  db=normalize(out);db.session=session;
@@ -694,9 +698,9 @@ async function saveAndReport(btn,okText){
  toast(ok?okText:'حُفظ على الجهاز، وستتم المزامنة عند عودة الاتصال.',ok?'ok':'warn');
  return ok;
 }
-async function guard(key,btn,fn){
+async function guard(key,btn,fn,label){
  if(busyActions.has(key))return;
- busyActions.add(key);setBusy(btn,true);
+ busyActions.add(key);setBusy(btn,true,label);
  try{await fn()}finally{busyActions.delete(key);setBusy(btn,false)}
 }
 async function copyText(text,okMsg){
@@ -732,6 +736,365 @@ function restoreInputs(saved){
   }
  }
 }
+
+/* ---------- إشعارات OneSignal الفورية (استقبالًا وإرسالًا عبر وسيط خادمي) ----------
+   نفس تطبيق OneSignal ونفس النطاق gadodsaid.github.io كما في «عند قدمي يسوع»،
+   لكن ربط هذا التطبيق مستقل تمامًا: external_id بصيغة fund:<churchId>:<code>
+   ووسوم app/church/role، فلا تختلط أجهزة التطبيقات ولا الكنائس.
+   مفتاح الإرسال REST لا يوضع في الكود ولا على أي جهاز مستقبِل أبدًا ولا يلصقه
+   أحد: الإرسال عبر Supabase Edge Function الوسيطة church-apps-push بالمفتاح
+   سرًا على الخادم، وهي تتحقق من وجود المصدر في صف الكنيسة وتحسب المستلمين
+   خادميًا من البيانات. إن تعذر الإرسال يبقى طلب منتظر متزامن في صف الكنيسة
+   ويُعاد تلقائيًا أو يدويًا، ونتيجته ظاهرة دائمًا في الشريط والإعدادات. */
+const ONESIGNAL_APP_ID='3ff4f560-d425-4529-8902-74e48b778537';
+const PUSH_RELAY_FUNCTION='church-apps-push';
+const PUSH_APP_TAG='fund';
+const PUSH_APP_NAME='صندوق الكنيسة';
+const PUSH_RESULT_STORAGE='amin-alsunduq-churches-last-push-result';
+const PUSH_DEVICE_KEY='amin-alsunduq-churches-push-device-id';
+let pushState=('Notification' in window&&'serviceWorker' in navigator&&'PushManager' in window)?Notification.permission:'unsupported'; // default|granted|denied|subscribed|unsupported — يظهر دائمًا بحالته
+let pushError='';
+let pushLinkState=''; // '' لم يُتحقق بعد | 'linked' مرتبط | 'failed' فشل الربط وسببه في pushLinkError
+let pushLinkError='';
+let pushLinkSignature=''; // آخر ربط ناجح حتى لا نكرر الوسوم بلا داعٍ
+let lastPushResult=null;try{lastPushResult=JSON.parse(localStorage.getItem(PUSH_RESULT_STORAGE)||'null')}catch(e){}
+let oneSignalReady=null; // وعد التهيئة الجارية فقط؛ الفشل لا يُحفظ أبدًا حتى تنجح إعادة المحاولة
+let oneSignalInstance=null;
+function pushSupported(){return 'Notification' in window&&'serviceWorker' in navigator&&'PushManager' in window}
+function loadOneSignalSdk(){
+ return new Promise((resolve,reject)=>{
+  if(window.OneSignal&&window.OneSignal.init){resolve(window.OneSignal);return}
+  window.OneSignalDeferred=window.OneSignalDeferred||[];
+  let settled=false;
+  const done=os=>{if(!settled){settled=true;resolve(os)}};
+  const fail=e=>{if(!settled){settled=true;reject(e)}};
+  window.OneSignalDeferred.push(os=>done(os));
+  // إن لم يصل SDK خلال المهلة (شبكة بطيئة/محجوبة) نعيد حقن السكربت مرة عند كل محاولة
+  setTimeout(()=>{
+   if(settled)return;
+   if(window.OneSignal&&window.OneSignal.init){done(window.OneSignal);return}
+   const s=document.createElement('script');
+   s.src='https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
+   s.async=true;
+   s.onerror=()=>fail(new Error('تعذّر تحميل مكتبة الإشعارات من خادمها (cdn.onesignal.com). تحقق من الاتصال أو مانع الإعلانات.'));
+   document.head.appendChild(s);
+   setTimeout(()=>{if(!settled)fail(new Error('تأخر تحميل مكتبة الإشعارات. تحقق من الاتصال وحاول مجددًا.'))},15000);
+  },6000);
+ });
+}
+async function initOneSignalOnce(){
+ if(oneSignalInstance)return oneSignalInstance;
+ if(!pushSupported()){pushState='unsupported';return null}
+ const OneSignal=await loadOneSignalSdk();
+ const base=appBasePath();
+ try{
+  // توثيق OneSignal الحالي: serviceWorkerPath بلا شرطة مائلة أولى، والنطاق هو مجلد التطبيق
+  await OneSignal.init({
+   appId:ONESIGNAL_APP_ID,
+   serviceWorkerPath:base.replace(/^\//,'')+'OneSignalSDKWorker.js',
+   serviceWorkerParam:{scope:base},
+   allowLocalhostAsSecureOrigin:true
+  });
+ }catch(e){
+  const msg=(e&&e.message)?e.message:String(e);
+  if(/already initialized/i.test(msg)){oneSignalInstance=OneSignal;refreshPushState(OneSignal);return OneSignal}
+  throw new Error('رفضت خدمة الإشعارات التهيئة: '+msg);
+ }
+ oneSignalInstance=OneSignal;
+ pushError='';
+ refreshPushState(OneSignal);
+ if(OneSignal.User&&OneSignal.User.PushSubscription&&OneSignal.User.PushSubscription.addEventListener)
+  OneSignal.User.PushSubscription.addEventListener('change',async()=>{refreshPushState(OneSignal);if(pushState==='subscribed'&&me())await tagPushSubscription();render(true)});
+ return OneSignal;
+}
+function initOneSignal(){
+ if(oneSignalInstance)return Promise.resolve(oneSignalInstance);
+ if(oneSignalReady)return oneSignalReady;
+ oneSignalReady=initOneSignalOnce()
+  .catch(e=>{
+   pushError=(e&&e.message)?e.message:String(e);
+   console.error('[push]',e);
+   // عامل التطبيق للتثبيت والعمل دون اتصال حتى لو فشلت خدمة الإشعارات
+   if('serviceWorker' in navigator)navigator.serviceWorker.register('OneSignalSDKWorker.js',{scope:'./'}).catch(err=>console.error('[sw]',err));
+   return null;
+  })
+  .finally(()=>{oneSignalReady=null});
+ return oneSignalReady;
+}
+async function initOneSignalWithRetry(attempts){
+ let OS=null;
+ for(let i=0;i<(attempts||3)&&!OS;i++){
+  OS=await initOneSignal();
+  if(!OS&&i<(attempts||3)-1)await new Promise(r=>setTimeout(r,1200*(i+1)));
+ }
+ return OS;
+}
+function refreshPushState(OS){
+ try{
+  const opted=OS&&OS.User&&OS.User.PushSubscription&&OS.User.PushSubscription.optedIn;
+  if(opted)pushState='subscribed';
+  else if('Notification' in window)pushState=Notification.permission;
+ }catch(e){}
+ return pushState;
+}
+function pushIdentity(){const m=me();return m?{code:String(m.code),role:m.role,roleLabel:roleLabel(m.role)}:null}
+function pushChurchId(){return churchCtx&&churchCtx.churchId?String(churchCtx.churchId):''}
+function pushExternalId(idn){return PUSH_APP_TAG+':'+pushChurchId()+':'+idn.code}
+function pushSignature(idn){return [pushExternalId(idn),idn.role].join('::')}
+async function waitForPushSubscription(OS,timeoutMs){
+ // الاشتراك يكتمل بشكل غير متزامن بعد optIn؛ لا نحكم بالفشل ولا نربط الوسوم قبل ظهوره فعلًا
+ const deadline=Date.now()+(timeoutMs||10000);
+ while(Date.now()<deadline){
+  const sub=OS&&OS.User&&OS.User.PushSubscription;
+  if(sub&&sub.optedIn&&(sub.id||sub.token))return true;
+  await new Promise(r=>setTimeout(r,400));
+ }
+ const sub=OS&&OS.User&&OS.User.PushSubscription;
+ return !!(sub&&sub.optedIn);
+}
+async function tagPushSubscription(force){
+ const idn=pushIdentity();
+ if(!idn||!pushChurchId())return {ok:false,reason:'no-session'};
+ const OS=await initOneSignal();
+ if(!OS){pushLinkState='failed';pushLinkError=pushError||'تعذّر تحميل خدمة الإشعارات.';render(true);return {ok:false,reason:'no-sdk',error:pushLinkError}}
+ refreshPushState(OS);
+ if(pushState!=='subscribed'){
+  // لا نربط رقم التعريف والوسوم بمستخدم مجهول قبل اكتمال الاشتراك، وإلا ضاع الربط
+  return {ok:false,reason:'not-subscribed'};
+ }
+ const sig=pushSignature(idn);
+ if(!force&&pushLinkState==='linked'&&pushLinkSignature===sig)return {ok:true,cached:true};
+ try{
+  if(!OS.login)throw new Error('مكتبة الإشعارات لا تدعم ربط رقم التعريف (login).');
+  await OS.login(pushExternalId(idn));
+  const tags={app:PUSH_APP_TAG,church:pushChurchId(),role:idn.role};
+  if(!OS.User||!OS.User.addTags)throw new Error('مكتبة الإشعارات لا تدعم الوسوم (addTags).');
+  await OS.User.addTags(tags);
+  // تحقق فعلي من الربط إن أتاحته المكتبة، بدل افتراض النجاح
+  const ext=OS.User.externalId;
+  if(ext!==undefined&&ext!==null&&String(ext)!==pushExternalId(idn))
+   throw new Error('لم يثبت ربط رقم التعريف: المسجّل عند خدمة الإشعارات «'+ext+'» بدل «'+pushExternalId(idn)+'».');
+  if(OS.User.getTags){
+   const got=await OS.User.getTags();
+   if(got&&((got.app!==undefined&&String(got.app)!==PUSH_APP_TAG)||(got.church!==undefined&&String(got.church)!==pushChurchId())||(got.role!==undefined&&String(got.role)!==idn.role)))
+    throw new Error('لم تثبت وسوم التطبيق والكنيسة والصفة عند خدمة الإشعارات.');
+  }
+  pushLinkState='linked';pushLinkError='';pushLinkSignature=sig;
+  render(true); // لا يبقى الشريط «جارٍ التحقق» بعد ربط مشترك سابق عند الدخول
+  return {ok:true};
+ }catch(e){
+  pushLinkState='failed';pushLinkSignature='';
+  pushLinkError=(e&&e.message)?e.message:String(e);
+  console.error('[push-link]',e);
+  render(true);
+  return {ok:false,reason:'link',error:pushLinkError};
+ }
+}
+async function enablePush(btn){
+ if('Notification' in window&&Notification.permission==='denied'){pushState='denied';render(true);toast('الإشعارات محظورة من إعدادات المتصفح لهذا الموقع. فعّلها من إعدادات الموقع في المتصفح ثم اضغط إعادة التفعيل.','err');return}
+ if(!pushSupported()){toast('هذا المتصفح لا يدعم الإشعارات الفورية. على أندرويد جرّب Chrome، وعلى آيفون ثبّت التطبيق على الشاشة الرئيسية أولًا.','err');return}
+ toast('جارٍ تفعيل الإشعارات الفورية…');
+ const OS=await initOneSignalWithRetry(3);
+ if(!OS){toast(pushError||'تعذّر تحميل خدمة الإشعارات الآن. تحقق من الاتصال وحاول مجددًا.','err');render(true);return}
+ try{
+  const granted=await OS.Notifications.requestPermission();
+  if(!granted&&Notification.permission!=='granted'){
+   refreshPushState(OS);render(true);
+   toast('لم يُسمح بالإشعارات. فعّلها من إعدادات المتصفح لهذا الموقع.','warn');return;
+  }
+  if(OS.User&&OS.User.PushSubscription&&OS.User.PushSubscription.optIn)await OS.User.PushSubscription.optIn();
+  const opted=await waitForPushSubscription(OS,12000);
+  if(!opted){refreshPushState(OS);pushError='سُمح بالإشعارات لكن لم يكتمل الاشتراك عند خدمة الإشعارات خلال المهلة.';render(true);toast(pushError+' اضغط إعادة التفعيل.','warn');return}
+  const link=await tagPushSubscription(true);
+  refreshPushState(OS);
+  render(true);
+  if(!link.ok){toast('الاشتراك تم، لكن فشل ربطه بك وبكنيستك: '+(link.error||pushLinkError||'')+' اضغط إعادة التفعيل.','err');return}
+  pushError='';
+  const idn=pushIdentity();
+  toast('تم تفعيل الإشعارات الفورية وربطها بك'+(idn?' ('+idn.roleLabel+')':'')+' ✓');
+  processPendingPushRequests(false); // أي طلب منتظر قد يصل الآن بعد التفعيل
+ }catch(e){pushError=(e&&e.message)?e.message:String(e);console.error('[push]',e);toast('تعذّر تفعيل الإشعارات الفورية: '+pushError,'err');render(true)}
+}
+async function unlinkPush(){
+ // فك ربط هذا الجهاز بصاحبه عند الخروج حتى لا تصله إشعاراته بعدها
+ pushLinkState='';pushLinkError='';pushLinkSignature='';
+ try{
+  const OS=oneSignalInstance||await initOneSignal();
+  if(OS&&OS.User&&OS.User.addTags)await OS.User.addTags({app:'',church:'',role:''});
+  if(OS&&OS.logout)await OS.logout();
+ }catch(e){}
+}
+function pushDeniedStepsHTML(){
+ return '<br><span class="pushSteps">لتفعيلها: افتح التطبيق في Chrome، اضغط النقاط الثلاث ⋮، ثم «الإعدادات»، ثم «إعدادات الموقع»، ثم «الإشعارات»، واختر هذا الموقع واسمح. وإن كان التطبيق مثبّتًا: إعدادات الهاتف ← التطبيقات ← «'+PUSH_APP_NAME+'» ← الإشعارات وفعّلها. ثم ارجع واضغط إعادة التفعيل.</span>';
+}
+function pushResultDate(v){try{return new Date(v).toLocaleString('ar',{dateStyle:'medium',timeStyle:'short'})}catch(e){return ''}}
+function recordPushResult(ok,text){
+ lastPushResult={ok:!!ok,text:text,at:nowISO()};
+ try{localStorage.setItem(PUSH_RESULT_STORAGE,JSON.stringify(lastPushResult))}catch(e){}
+ return lastPushResult;
+}
+function pendingPushCount(){return (db.pushRequests||[]).filter(r=>r&&r.status!=='sent').length}
+function pushBannerHTML(){
+ // زر الإشعارات الفورية ظاهر دائمًا بحالته الصحيحة، ولا يختفي بصمت أبدًا
+ const idn=pushIdentity();if(!idn)return '';
+ const states={
+  subscribed:['الإشعارات الفورية مفعّلة على هذا الجهاز ✓','إعادة تفعيل الإشعارات الفورية'],
+  granted:['الإشعارات مسموحة، اضغط لإتمام الاشتراك حتى تصلك حتى والتطبيق مطفي.','إتمام تفعيل الإشعارات الفورية'],
+  denied:['الإشعارات الفورية محظورة من إعدادات المتصفح لهذا الموقع. فعّلها من إعدادات الموقع ثم اضغط إعادة التفعيل.','إعادة تفعيل الإشعارات الفورية'],
+  unsupported:['هذا المتصفح لا يدعم الإشعارات الفورية. على أندرويد جرّب Chrome، وعلى آيفون ثبّت التطبيق على الشاشة الرئيسية أولًا.','تفعيل الإشعارات الفورية'],
+  default:['فعّل الإشعارات الفورية ليصلك كل وارد ومصروف ودين جديد حتى والتطبيق مطفي.','تفعيل الإشعارات الفورية']
+ };
+ const st=states[pushState]||states.default;
+ let main=st[0],btn=st[1];
+ if(pushState==='subscribed'&&pushLinkState==='linked')main='الإشعارات الفورية مفعّلة ومرتبطة بك ('+idn.roleLabel+') على هذا الجهاز ✓';
+ else if(pushState==='subscribed'&&pushLinkState==='failed'){main='الإشعارات مفعّلة على الجهاز، لكن ربطها بك وبكنيستك فشل، فلن تصلك الإشعارات الفورية.';btn='إعادة ربط الإشعارات الفورية'}
+ else if(pushState==='subscribed')main='الإشعارات الفورية مفعّلة على هذا الجهاز، وجارٍ التحقق من ربطها بك وبكنيستك…';
+ const errText=pushLinkState==='failed'&&pushLinkError?pushLinkError:pushError;
+ const pending=pendingPushCount();
+ return `<div class="pushBanner"><span>${main}${pushState==='denied'?pushDeniedStepsHTML():''}${errText?'<br><span class="pushErr">سبب الفشل: '+esc(errText)+'</span>':''}${pending?'<br><span class="pushErr">يوجد '+pending+' طلب إشعار فوري منتظر الإرسال عبر الوسيط الخادمي.</span>':''}${lastPushResult?'<br><span class="pushResult">نتيجة آخر إرسال فوري ('+esc(pushResultDate(lastPushResult.at))+'): '+esc(lastPushResult.text)+'</span>':''}</span><span class="row"><button class="primary" id="enablePushBtn">${btn}</button><button class="small" data-test-push="1">إشعار تجريبي لنفسي</button>${pending?'<button class="small" data-retry-push="1">إعادة إرسال المنتظر</button>':''}</span></div>`;
+}
+function pushSettingsHTML(){
+ const idn=pushIdentity();if(!idn)return '';
+ const labels={subscribed:'مفعّلة على هذا الجهاز ✓',granted:'مسموحة، اضغط التفعيل لإتمام الاشتراك',denied:'محظورة من المتصفح — فعّلها من إعدادات المتصفح لهذا الموقع',default:'غير مفعّلة بعد',unsupported:'هذا المتصفح لا يدعمها — جرّب Chrome',unknown:'جارٍ التحقق…'};
+ const linkLabel=pushState!=='subscribed'?'غير مرتبط بعد':pushLinkState==='linked'?'مرتبط بك ('+idn.roleLabel+') وبكنيستك ✓':pushLinkState==='failed'?'فشل الربط بك وبكنيستك':'جارٍ التحقق من الربط…';
+ const errText=pushLinkState==='failed'&&pushLinkError?pushLinkError:pushError;
+ const pending=pendingPushCount();
+ return `<div class="card"><h3>الإشعارات الفورية</h3>
+ <p class="sub">الحالة: ${labels[pushState]||labels.unknown}</p>
+ <p class="sub">الربط: ${linkLabel}</p>
+ ${errText?`<p class="err">سبب الفشل: ${esc(errText)}</p>`:''}
+ ${pending?`<p class="err">يوجد ${pending} طلب إشعار فوري منتظر الإرسال؛ يُعاد تلقائيًا، أو اضغط «إعادة إرسال المنتظر».</p>`:''}
+ ${lastPushResult?`<p class="${lastPushResult.ok?'sub':'err'}">نتيجة آخر إرسال فوري (${esc(pushResultDate(lastPushResult.at))}): ${esc(lastPushResult.text)}</p>`:''}
+ <p class="note">الإرسال يتم عبر وسيط خادمي يحمل مفتاح الإرسال سرًا على الخادم؛ لا مفتاح على هذا الجهاز ولا يُلصق هنا أبدًا. إن تعذر الإرسال يبقى الطلب منتظرًا متزامنًا ويُعاد تلقائيًا.</p>
+ <div class="row"><button class="primary" id="enablePushBtn2" style="width:auto">${pushState==='subscribed'?(pushLinkState==='failed'?'إعادة ربط الإشعارات الفورية':'إعادة تفعيل الإشعارات الفورية'):'تفعيل الإشعارات الفورية'}</button><button class="small" data-test-push="1">إرسال إشعار تجريبي لنفسي</button>${pending?'<button class="small" data-retry-push="1">إعادة إرسال المنتظر الآن</button>':''}</div></div>`;
+}
+/* طلبات إشعار متزامنة في صف الكنيسة: تُحفظ مع مصدرها، والوسيط الخادمي
+   يتحقق من المصدر ويحسب المستلمين، ووسم «sent» يمنع التكرار. */
+function normalizePushRequests(list){
+ if(!Array.isArray(list))return [];
+ return list.filter(x=>x&&x.id&&x.kind&&x.sourceId)
+  .map(x=>Object.assign({fromCode:'',text:'',destLabel:'',at:null,_u:null,status:'pending',claimedBy:null,claimedAt:null,attempts:0,nextAttemptAt:null,lastError:null,sentAt:null,recipients:null},x,
+   {text:String(x.text||'').slice(0,300),status:x.status==='sent'?'sent':'pending',attempts:Number(x.attempts)||0}))
+  .sort((a,b)=>new Date(a.at||0)-new Date(b.at||0)).slice(-50);
+}
+function mergePushRequests(remoteList,localList){
+ const map={};
+ normalizePushRequests(remoteList).forEach(x=>map[x.id]=x);
+ normalizePushRequests(localList).forEach(x=>{
+  const r=map[x.id];
+  if(!r){map[x.id]=x;return}
+  if(r.status==='sent'&&x.status!=='sent')return; // المُرسل لا يرجع منتظرًا أبدًا
+  if(x.status==='sent'&&r.status!=='sent'){map[x.id]=x;return}
+  if(new Date(x._u||0)>new Date(r._u||0))map[x.id]=x;
+ });
+ return normalizePushRequests(Object.values(map));
+}
+function queuePushRequest(kind,sourceId,text,fromCode,destLabel){
+ if(!Array.isArray(db.pushRequests))db.pushRequests=[];
+ const id=kind+'-'+sourceId;
+ let req=db.pushRequests.find(x=>x.id===id);
+ if(req&&req.status==='sent')return req;
+ const now=nowISO();
+ req=Object.assign(req||{},{id:id,kind:kind,sourceId:sourceId,fromCode:String(fromCode||''),
+  text:String(text||'').slice(0,300),destLabel:destLabel||'',at:(req&&req.at)||now,_u:now,
+  status:'pending',claimedBy:null,claimedAt:null,attempts:(req&&req.attempts)||0,nextAttemptAt:null,lastError:null});
+ if(!db.pushRequests.some(x=>x.id===id))db.pushRequests.push(req);
+ db.pushRequests=db.pushRequests.slice(-50);
+ return req;
+}
+const PUSH_RELAY_REASONS={
+ 'relay-not-configured':'وسيط الإشعارات غير مهيأ على الخادم بعد.',
+ 'relay-key-missing':'سرّ مفتاح OneSignal غير مضبوط في الوسيط الخادمي بعد.',
+ 'no-recipients':'لا مستلم فوري مطابق بعد: لم يُفعّل أحد الإشعارات الفورية أو لم يكتمل ربطها.',
+ 'no-other-recipients':'لا طرف آخر موجود بعد غير المُدخِل ليصله الإشعار.',
+ 'request-not-found':'طلب الإشعار غير موجود على الخادم بعد، فالمزامنة لم تكتمل.',
+ 'source-not-found':'مصدر الإشعار غير موجود في صف الكنيسة على الخادم.',
+ 'in-progress':'جارٍ الإرسال من جهاز آخر الآن.'
+};
+async function relayPushRequest(req){
+ if(!req||!ROW_ID)return {ok:false,reason:'no-row',detail:'لا كنيسة مفتوحة الآن.'};
+ try{
+  const r=await fetch(SB_URL+'/functions/v1/'+PUSH_RELAY_FUNCTION,{method:'POST',headers:sbHeaders(),
+   body:JSON.stringify({rowId:ROW_ID,requestId:req.id,appUrl:currentChurchLink()})});
+  const data=await r.json().catch(()=>({}));
+  if(r.ok&&data.ok)return {ok:true,recipients:(typeof data.recipients==='number'?data.recipients:null),duplicate:!!data.duplicate};
+  let detail=data.detail||PUSH_RELAY_REASONS[data.reason]||data.error||data.message||('HTTP '+r.status);
+  if(r.status===404&&!data.reason)detail='وسيط الإشعارات غير منشور على الخادم بعد (HTTP 404).';
+  return {ok:false,reason:data.reason||('http-'+r.status),detail:detail};
+ }catch(e){
+  return {ok:false,reason:'network',detail:'تعذّر الوصول إلى وسيط الإشعارات: '+((e&&e.message)?e.message:String(e))};
+ }
+}
+async function deliverPushRequest(req,destLabel){
+ const relay=await relayPushRequest(req);
+ const cur=(db.pushRequests||[]).find(x=>x.id===req.id)||req;
+ if(relay.ok){
+  cur.status='sent';cur.sentAt=nowISO();cur._u=cur.sentAt;cur.claimedBy=null;cur.claimedAt=null;cur.lastError=null;cur.nextAttemptAt=null;
+  if(typeof relay.recipients==='number')cur.recipients=relay.recipients;
+  persist();await save();
+  recordPushResult(true,'نجح الإرسال الفوري '+destLabel+(relay.duplicate?' (كان مُرسلًا من قبل، فلم يُكرر)':relay.recipients!==null?' (المستلمون: '+relay.recipients+')':'')+'.');
+ }else if(relay.reason==='in-progress'){
+  recordPushResult(false,'الإرسال الفوري '+destLabel+' جارٍ من جهاز آخر الآن، والطلب منتظر حتى تظهر نتيجته.');
+ }else{
+  cur.status='pending';cur.attempts=(cur.attempts||0)+1;cur.claimedBy=null;cur.claimedAt=null;
+  cur.lastError=relay.detail||relay.reason||'تعذر الإرسال';
+  cur.nextAttemptAt=new Date(Date.now()+Math.min(1800000,60000*Math.pow(2,Math.min(cur.attempts,5)))).toISOString();
+  cur._u=nowISO();persist();await save();
+  recordPushResult(false,'فشل الإرسال الفوري '+destLabel+': '+cur.lastError+' الطلب محفوظ منتظرًا وسيُعاد تلقائيًا أو بزر «إعادة إرسال المنتظر».');
+ }
+ toast(lastPushResult.text,relay.ok?'ok':'warn');
+ render(true);
+ return relay;
+}
+let pendingPushProcessing=false;
+async function processPendingPushRequests(manual){
+ if(pendingPushProcessing||!me()||!ROW_ID)return {sent:0,kept:pendingPushCount()};
+ if(manual){try{await syncFromRemote()}catch(e){}}
+ if(dirty)await save(); // حتى يجد الوسيط الطلب ومصدره على الخادم
+ const now=Date.now();
+ const due=(db.pushRequests||[]).filter(r=>r&&r.status!=='sent'&&
+  (manual||((!r.nextAttemptAt||new Date(r.nextAttemptAt).getTime()<=now)&&(r.attempts||0)<20)));
+ if(!due.length)return {sent:0,kept:pendingPushCount()};
+ pendingPushProcessing=true;let sent=0,kept=0;
+ try{
+  for(const req of due){
+   const relay=await deliverPushRequest(req,req.destLabel||'');
+   if(relay.ok)sent++;else kept++;
+  }
+ }finally{pendingPushProcessing=false}
+ return {sent:sent,kept:kept};
+}
+async function sendTestPush(){
+ const idn=pushIdentity();if(!idn)return;
+ if(pushState!=='subscribed'){toast('فعّل الإشعارات الفورية أولًا من زر التفعيل، ثم جرّب الإشعار التجريبي.','warn');return}
+ toast('جارٍ إرسال إشعار تجريبي إليك عبر الوسيط الخادمي…');
+ const req=queuePushRequest('test',uid(),'إشعار تجريبي من تطبيق '+PUSH_APP_NAME+' ✓',idn.code,'التجريبي إليك');
+ persist();
+ const saved=await save();
+ if(!saved){
+  recordPushResult(false,'تعذّر حفظ طلب الإشعار التجريبي على الخادم الآن، فبقي منتظرًا وسيُرسل عند عودة الاتصال.');
+  toast(lastPushResult.text,'warn');render(true);return;
+ }
+ await deliverPushRequest(req,'التجريبي إليك');
+}
+function bindPushButtons(){
+ ['enablePushBtn','enablePushBtn2'].forEach(id=>{
+  const b=document.getElementById(id);
+  if(b)b.onclick=()=>guard(id,b,()=>enablePush(b),'جارٍ التفعيل…');
+ });
+ document.querySelectorAll('[data-test-push]').forEach(btn=>{
+  btn.onclick=()=>guard('testPush',btn,()=>sendTestPush(),'جارٍ الإرسال…');
+ });
+ document.querySelectorAll('[data-retry-push]').forEach(btn=>{
+  btn.onclick=()=>guard('retryPush',btn,async()=>{
+   if(!pendingPushCount()){toast('لا طلب إشعار منتظر.');return}
+   toast('جارٍ إعادة إرسال المنتظر عبر الوسيط الخادمي…');
+   await processPendingPushRequests(true);
+   render(true);
+  },'جارٍ الإرسال…');
+ });
+}
+
 /* ---------- الرسم ---------- */
 function render(preserve){
  const savedInputs=preserve?captureInputs():null;
@@ -772,8 +1135,8 @@ function render(preserve){
  else if(cur.screen==='contact')html=contactHTML();
  else if(cur.screen==='settings')html=settingsHTML();
  else html=homeHTML();
- app.innerHTML=html+versionFooterHTML();
- bind(cur);bindAppUpdate();restoreInputs(savedInputs);
+ app.innerHTML=pushBannerHTML()+html+versionFooterHTML();
+ bind(cur);bindPushButtons();bindAppUpdate();restoreInputs(savedInputs);
 }
 function backBtn(){return stack.length>1?`<button class="back" id="backBtn">→ رجوع</button>`:''}
 function authHeaderHTML(){
@@ -852,6 +1215,7 @@ function ownerInviteText(c){
   'اسم الكنيسة أو الفعالية يظهر عندك كما هو ولا يتغير من داخل التطبيق.',
   'من داخل التطبيق تدخل أسماء الأشخاص عندك: أمين الصندوق (يسجّل ويعدّل ويحذف) والراعي والراعي المساعد (اطلاع فقط)، وترسل لكل واحد رسالة دعوته برقم تعريفه ورمزه، وتعدّل اسم أمين الصندوق من الإعدادات ليظهر في الترويسة والتقارير.',
   'شارك الرابط الخاص فقط مع أصحاب الحسابات عندك، لا الرابط العام.','',
+  'فعّل الإشعارات الفورية من الشريط الظاهر أعلى التطبيق بعد الدخول، ليصلك كل وارد ومصروف ودين جديد حتى والتطبيق مطفي.',
   'طلب التطبيق لكنيسة أو فعالية أخرى يتم من الأخ صموئيل سمعان: '+FOUNDER_PHONE,
   'الرمز خاص بك، لا تشاركه مع أحد.'].join(NL);
 }
@@ -1009,7 +1373,7 @@ function bindAuth(){
    db.owner.lastLogin=now;db.owner._u=now;
    db.session={type:'owner',pin:pin};
    await save();authGate=null;authError='';stack=[{screen:'home'}];render();
-   toast('أهلًا بك، تم دخول المستقبِل إلى صندوق '+church.churchName+'.');return;
+   toast('أهلًا بك، تم دخول المستقبِل إلى صندوق '+church.churchName+'.');tagPushSubscription();processPendingPushRequests(false);return;
   }
   // حساب: أمين صندوق / راعٍ / راعٍ مساعد
   const church=findChurchByCode(churchCode);
@@ -1027,7 +1391,7 @@ function bindAuth(){
   acc.lastLogin=now;acc._u=now;
   db.session={type:'account',id:acc.id,pin:pin};
   await save();authGate=null;authError='';stack=[{screen:'home'}];render();
-  toast('أهلًا بك، تم الدخول بصفة '+ROLES[acc.role]+'.');
+  toast('أهلًا بك، تم الدخول بصفة '+ROLES[acc.role]+'.');tagPushSubscription();processPendingPushRequests(false);
  });
  const setup=document.getElementById('setupBtn');
  if(setup)setup.onclick=()=>guard('setup',setup,async()=>{
@@ -1291,6 +1655,7 @@ function accountInviteText(a){
   'الرابط الخاص:',currentChurchLink(),'',
   'نوع الدخول: دخول الحسابات','رقم التعريف: '+a.code,'الرمز: '+a.pin,
   'رمز الكنيسة أو الفعالية: '+(churchCtx?churchCtx.churchCode:''),'',
+  'فعّل الإشعارات الفورية من الشريط الظاهر أعلى التطبيق بعد الدخول، ليصلك كل وارد ومصروف ودين جديد حتى والتطبيق مطفي.',
   'الرمز خاص بك، لا تشاركه مع أحد.'].join(NL);
 }
 /* ---------- التقارير والتصدير والنسخ الاحتياطي ---------- */
@@ -1404,6 +1769,7 @@ function settingsHTML(){
  const standalone=window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches;
  return `<h2>الإعدادات</h2>
  <div class="card"><b>${esc(m.name)}</b><div class="sub">الصفة: ${esc(roleLabel(m.role))} · رقم التعريف: ${esc(m.code)}</div></div>
+ ${pushSettingsHTML()}
  <div class="card"><h3>الكنيسة أو الفعالية وأمين الصندوق</h3>
  <div class="sub">اسم الكنيسة أو الفعالية (يحدده الأخ صموئيل سمعان ولا يُغيَّر من هنا)</div>
  <div class="readonlyBox">${esc(churchName())}</div>
@@ -1485,12 +1851,21 @@ function bind(cur){
    const t=db.transactions.find(x=>x.id===cur.id);
    if(!t){toast('هذه الحركة لم تعد موجودة.','warn');stack=[{screen:'transactions'}];render();return}
    Object.assign(t,{type:type,category:category,amount:amount,currency:currency,date:date,person:person,note:note,_u:now});
-  }else{
-   db.transactions.push({id:uid(),type:type,category:category,amount:amount,currency:currency,date:date,
-    person:person,note:note,createdByName:me()?me().name:'',createdAt:now,_u:now});
   }
-  await saveAndReport(saveTx,cur.id?'تم حفظ تعديل الحركة.':'تم تسجيل الحركة.');
+  let pushReq=null;
+  if(!cur.id){
+   const txId=uid();
+   db.transactions.push({id:txId,type:type,category:category,amount:amount,currency:currency,date:date,
+    person:person,note:note,createdByName:me()?me().name:'',createdByCode:me()?me().code:'',createdAt:now,_u:now});
+   // حركة جديدة: طلب إشعار فوري متزامن لبقية الأطراف يُحفظ معها ويُرسل عبر الوسيط
+   pushReq=queuePushRequest('transaction',txId,((type==='income'?'وارد':'مصروف')+' '+category+' '+fmtMoney(amount,currency)+(person?' · '+person:'')).slice(0,300),me()?me().code:'','لبقية الأطراف');
+  }
+  const savedOk=await saveAndReport(saveTx,cur.id?'تم حفظ تعديل الحركة.':'تم تسجيل الحركة.');
   stack=[{screen:'transactions'}];render();
+  if(pushReq){
+   if(savedOk)await deliverPushRequest(pushReq,'لبقية الأطراف');
+   else{recordPushResult(false,'حُفظت الحركة على الجهاز، لكن تعذّر إشعار بقية الأطراف فوريًا الآن لأن المزامنة لم تكتمل؛ الطلب منتظر وسيُرسل عند عودة الاتصال.');toast(lastPushResult.text,'warn');render(true)}
+  }
  });
  const delTx=document.getElementById('delTxBtn');
  if(delTx)delTx.onclick=()=>guard('delTxForm',delTx,async()=>{
@@ -1530,13 +1905,22 @@ function bind(cur){
    if(amount<debtPaid(d)){err.textContent='المبلغ الأصلي أقل من مجموع الدفعات المسجلة ('+fmtMoney(debtPaid(d),d.currency)+'). صحّح المبلغ أو احذف دفعة أولًا.';render(true);const e2=document.getElementById('debtErr');if(e2)e2.textContent=err.textContent;return}
    if(currency!==d.currency&&(d.payments||[]).length){const msg='لا تتغير عملة دين له دفعات مسجلة، حتى لا تُقرأ الدفعات بعملة غير عملتها. احذف الدفعات أولًا أو سجّل دينًا جديدًا بالعملة الصحيحة.';render(true);const e2=document.getElementById('debtErr');if(e2)e2.textContent=msg;toast(msg,'err');return}
    Object.assign(d,{direction:direction,person:person,amount:amount,currency:currency,date:date,dueDate:dueDate,note:note,_u:now});
-  }else{
+  }
+  let pushReq=null;
+  if(!cur.id){
    debtId=uid();
    db.debts.push({id:debtId,direction:direction,person:person,amount:amount,currency:currency,date:date,
-    dueDate:dueDate,note:note,payments:[],deletedPayments:[],createdAt:now,_u:now});
+    dueDate:dueDate,note:note,payments:[],deletedPayments:[],
+    createdByName:me()?me().name:'',createdByCode:me()?me().code:'',createdAt:now,_u:now});
+   // دين جديد: طلب إشعار فوري متزامن لبقية الأطراف يُحفظ معه ويُرسل عبر الوسيط
+   pushReq=queuePushRequest('debt',debtId,((direction==='toChurch'?'للكنيسة عند':'على الكنيسة لـ')+' '+person+' '+fmtMoney(amount,currency)).slice(0,300),me()?me().code:'','لبقية الأطراف');
   }
-  await saveAndReport(saveDebt,cur.id?'تم حفظ تعديل الدين.':'تم تسجيل الدين.');
+  const savedOk=await saveAndReport(saveDebt,cur.id?'تم حفظ تعديل الدين.':'تم تسجيل الدين.');
   stack=[{screen:'debts'},{screen:'debtDetail',id:debtId}];render();
+  if(pushReq){
+   if(savedOk)await deliverPushRequest(pushReq,'لبقية الأطراف');
+   else{recordPushResult(false,'حُفظ الدين على الجهاز، لكن تعذّر إشعار بقية الأطراف فوريًا الآن لأن المزامنة لم تكتمل؛ الطلب منتظر وسيُرسل عند عودة الاتصال.');toast(lastPushResult.text,'warn');render(true)}
+  }
  });
  async function deleteDebt(id,btn){
   if(!canEditFinance()){toast('اطلاع فقط، لا حذف.','err');return}
@@ -1678,6 +2062,7 @@ function bind(cur){
     if(owner)restored.accounts=restored.accounts.filter(a=>a.code!==owner.code);
     restored.settings.churchName=church||churchName();
     restored.session=session;
+    restored.pushRequests=[]; // لا تُعاد إشعارات قديمة من نسخة احتياطية
     restored._rev=(db._rev||0)+1;
     db=restored;persist();
     const ok=await save(true);
@@ -1747,20 +2132,24 @@ function bind(cur){
  const out=document.getElementById('logoutBtn');
  if(out)out.onclick=()=>guard('logout',out,async()=>{
   db.session=null;persist();
+  await unlinkPush();
   authGate=null;authError='';stack=[{screen:'home'}];
   closeChurch();render();
   toast('تم تسجيل الخروج.');
  });
 }
 /* ---------- التهيئة ---------- */
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){refreshChurchFromRegistry();syncFromRemote()}});
-window.addEventListener('online',()=>{refreshChurchFromRegistry();syncFromRemote()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){refreshChurchFromRegistry();syncFromRemote().then(()=>processPendingPushRequests(false))}});
+window.addEventListener('online',()=>{refreshChurchFromRegistry();syncFromRemote().then(()=>processPendingPushRequests(false))});
 render();
 initAppUpdate();
+initOneSignalWithRetry(2).then(async OS=>{if(OS){refreshPushState(OS);if(pushState==='subscribed'&&me())await tagPushSubscription()}render(true)});
 if(churchCtx&&churchCtx.churchName)applyChurchIdentity(churchCtx);
 loadRegistry().then(async()=>{resolveLinkChurch();if(churchCtx&&me())await refreshChurchFromRegistry();if(!me()&&!(founderSession&&!linkChurchSlug))render(true)});
-if(ROW_ID&&me())syncFromRemote();
+if(ROW_ID&&me())syncFromRemote().then(()=>processPendingPushRequests(false));
 setInterval(()=>{
+ if(pushState!=='subscribed'&&'Notification' in window&&pushSupported()){const p=Notification.permission;if(p!==pushState){pushState=p;render(true)}}
  const cur=stack[stack.length-1];
- if(ROW_ID&&me()&&cur.screen!=='txForm'&&cur.screen!=='debtForm'&&cur.screen!=='accountForm'){refreshChurchFromRegistry();syncFromRemote()}
+ if(ROW_ID&&me()&&cur.screen!=='txForm'&&cur.screen!=='debtForm'&&cur.screen!=='accountForm'){refreshChurchFromRegistry();syncFromRemote().then(()=>processPendingPushRequests(false))}
+ if(pushState==='subscribed'&&me())tagPushSubscription();
 },15000);

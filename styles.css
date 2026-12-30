@@ -168,3 +168,8 @@ table.report th{background:var(--brand-gradient);color:var(--brand-ink)}
 .gatePastor{background:var(--brand-gradient);color:var(--brand-ink)}
 .gateMember{background:var(--accent-gradient);color:var(--accent-ink);box-shadow:var(--accent-shadow)}
 @media(max-width:560px){.tab{font-size:13px;padding:13px 1px}.who{font-size:13px}.title{font-size:19px}}
+
+/* الإشعارات الفورية: شريط الحالة الدائم ونتيجة آخر إرسال وخطوات فك الحظر */
+.pushBanner .row{flex-wrap:wrap;justify-content:flex-start}
+.pushResult{font-size:14px;opacity:.92}
+.pushSteps{display:block;margin-top:6px;font-size:15px;line-height:1.7}
