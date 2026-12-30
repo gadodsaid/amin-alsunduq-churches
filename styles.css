@@ -183,3 +183,13 @@ table.report th{background:var(--brand-gradient);color:var(--brand-ink)}
 .backupCard .check input{width:auto;margin-top:4px}
 .securityStatement{text-align:center}
 .securityStatement p{margin:6px 0 0}
+
+/* رصيد الصندوق الحالي ظاهر دائمًا في الترويسة الثابتة */
+#topbar{flex-wrap:wrap}
+.fundBalance{flex:1 1 100%;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.35);border-radius:14px;padding:8px 10px}
+.balanceTitle{font-weight:800}.balanceTitle small{font-weight:400;opacity:.85}
+.balanceChips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.balanceChip{display:flex;flex-direction:column;background:rgba(0,0,0,.18);border-radius:10px;padding:4px 8px}
+.balanceChip small{opacity:.85}
+.balanceUnified{font-size:15px}
+@media print{.fundBalance{display:none}}

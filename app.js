@@ -26,7 +26,7 @@ function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=14; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
+const APP_BUILD=16; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
 const APP_UPDATE_PENDING_KEY='amin-alsunduq-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -542,7 +542,7 @@ const EXPENSE_CATS=['كهرباء وماء','صيانة','مساعدات محت�
 const CURRENCIES={SYP:{label:'ليرة سورية',symbol:'ل.س'},USD:{label:'دولار',symbol:'$'},EUR:{label:'يورو',symbol:'€'}};
 const ROLES={treasurer:'أمين الصندوق',pastor:'راعٍ',assistant:'راعٍ مساعد'};
 const MONTHS_AR=['كانون الثاني','شباط','آذار','نيسان','أيار','حزيران','تموز','آب','أيلول','تشرين الأول','تشرين الثاني','كانون الأول'];
-function seed(){return {owner:null,accounts:[],deletedAccounts:[],transactions:[],deletedTransactions:[],debts:[],deletedDebts:[],pushRequests:[],
+function seed(){return {owner:null,accounts:[],deletedAccounts:[],transactions:[],deletedTransactions:[],debts:[],deletedDebts:[],pushRequests:[],auditLog:[],
  settings:{churchName:'',treasurerName:'',usdBuy:0,usdSell:0,eurRate:0,usdRateMode:'auto',_u:null},session:null,_rev:0}}
 function todayStr(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
 function currentMonth(){return todayStr().slice(0,7)}
@@ -583,18 +583,19 @@ function normalize(d){
   .map(t=>({id:String(t.id),type:t.type,category:String(t.category||'غيره'),amount:Math.abs(Number(t.amount)),
    currency:CURRENCIES[t.currency]?t.currency:'SYP',date:validDate(t.date)?t.date:todayStr(),
    note:String(t.note||''),person:String(t.person||''),createdByName:String(t.createdByName||''),createdByCode:String(t.createdByCode||''),
-   createdAt:t.createdAt||null,_u:t._u||t.createdAt||null}));
+   createdAt:t.createdAt||null,_u:t._u||t.createdAt||null,corrections:Array.isArray(t.corrections)?t.corrections:[],voidedAt:t.voidedAt||null,voidReason:String(t.voidReason||''),voidedBy:String(t.voidedBy||'')}));
  if(!Array.isArray(out.debts))out.debts=[];
  out.debts=out.debts.filter(x=>x&&x.id&&(x.direction==='toChurch'||x.direction==='byChurch')&&isFinite(Number(x.amount)))
   .map(x=>({id:String(x.id),direction:x.direction,person:String(x.person||''),amount:Math.abs(Number(x.amount)),
    currency:CURRENCIES[x.currency]?x.currency:'SYP',date:validDate(x.date)?x.date:todayStr(),
-   dueDate:validDate(x.dueDate)?x.dueDate:'',note:String(x.note||''),
+   dueDate:validDate(x.dueDate)?x.dueDate:'',time:/^([01]\d|2[0-3]):[0-5]\d$/.test(x.time||'')?x.time:'',reason:String(x.reason||x.note||''),note:String(x.note||''),
    payments:(Array.isArray(x.payments)?x.payments:[]).filter(p=>p&&p.id&&isFinite(Number(p.amount)))
-    .map(p=>({id:String(p.id),amount:Math.abs(Number(p.amount)),date:validDate(p.date)?p.date:todayStr(),note:String(p.note||''),_u:p._u||null})),
+    .map(p=>({id:String(p.id),amount:Math.abs(Number(p.amount)),date:validDate(p.date)?p.date:todayStr(),time:/^([01]\d|2[0-3]):[0-5]\d$/.test(p.time||'')?p.time:'',note:String(p.note||''),createdByName:String(p.createdByName||''),createdByCode:String(p.createdByCode||''),createdAt:p.createdAt||null,_u:p._u||null,voidedAt:p.voidedAt||null,voidReason:String(p.voidReason||''),voidedBy:String(p.voidedBy||'')})),
    deletedPayments:(Array.isArray(x.deletedPayments)?x.deletedPayments:[]).filter(p=>p&&p.id),
    createdByName:String(x.createdByName||''),createdByCode:String(x.createdByCode||''),
-   createdAt:x.createdAt||null,_u:x._u||x.createdAt||null}));
+   createdAt:x.createdAt||null,_u:x._u||x.createdAt||null,corrections:Array.isArray(x.corrections)?x.corrections:[],voidedAt:x.voidedAt||null,voidReason:String(x.voidReason||''),voidedBy:String(x.voidedBy||'')}));
  out.pushRequests=normalizePushRequests(out.pushRequests);
+ out.auditLog=(Array.isArray(out.auditLog)?out.auditLog:[]).filter(a=>a&&a.id&&a.at).slice(-2000);
  if(!out.settings||typeof out.settings!=='object')out.settings=base.settings;
  out.settings.churchName=out.settings.churchName||'';
  out.settings.treasurerName=out.settings.treasurerName||'';
@@ -770,6 +771,7 @@ function mergeInto(remote){
  out.settings.churchName=(linkChurch&&linkChurch.churchName)||(churchCtx&&churchCtx.churchName)||out.settings.churchName||'';
  if(out.owner&&linkChurch){out.owner.name=linkChurch.pastorName}
  out.pushRequests=mergePushRequests(out.pushRequests,local.pushRequests);
+ {const m={};(out.auditLog||[]).concat(local.auditLog||[]).forEach(a=>{if(a&&a.id)m[a.id]=a});out.auditLog=Object.values(m).sort((a,b)=>String(a.at).localeCompare(String(b.at))).slice(-2000)}
  out.session=session;
  out._rev=Math.max(local._rev||0,out._rev||0);
  db=normalize(out);db.session=session;
@@ -822,6 +824,13 @@ function me(){
 function myRole(){const m=me();return m?m.role:null}
 function isOwner(){return myRole()==='owner'}
 function canEditFinance(){const r=myRole();return r==='owner'||r==='treasurer'}
+/* سجل تدقيق: لا تعديل ولا حذف صامت. التصحيح يبقي القديم ظاهرًا، والشطب يبقي العملية مشطوبة غير محتسبة. */
+function actorName(){const m=me();return m?m.name:''}
+function addAudit(action,entity,entityId,summary,reason){db.auditLog=db.auditLog||[];db.auditLog.push({id:uid(),at:nowISO(),by:actorName(),action:action,entity:entity,entityId:entityId,summary:String(summary||''),reason:String(reason||'')});db.auditLog=db.auditLog.slice(-2000)}
+function diffText(oldObj,newObj,labels){const out=[];Object.keys(labels).forEach(k=>{if(String(oldObj[k]==null?'':oldObj[k])!==String(newObj[k]==null?'':newObj[k]))out.push(labels[k]+': كان «'+(oldObj[k]||'—')+'» وصُحّح إلى «'+(newObj[k]||'—')+'»')});return out}
+function correctionsHTML(e){const c=(e&&e.corrections)||[];if(!c.length&&!(e&&e.voidedAt))return '';return c.map(x=>`<div class="sub" style="color:#8a5a00">✏️ صُحّحت ${esc(String(x.at||'').slice(0,10))} بواسطة ${esc(x.by||'')}: ${esc((x.changes||[]).join('؛ '))}${x.reason?' — السبب: '+esc(x.reason):''}</div>`).join('')+(e.voidedAt?`<div class="sub" style="color:#b3261e"><b>مشطوبة</b> ${esc(String(e.voidedAt).slice(0,10))} بواسطة ${esc(e.voidedBy||'')}${e.voidReason?' — السبب: '+esc(e.voidReason):''} (لا تُحتسب)</div>`:'')}
+function auditLogHTML(){const list=(db.auditLog||[]).slice().reverse().slice(0,100);return `<div class="card"><h3>🧾 سجل التدقيق (لا تعديل ولا شطب صامت)</h3>${list.map(a=>`<div class="sub">${esc(String(a.at).slice(0,16).replace('T',' '))} · ${esc(a.by||'')} · ${esc(a.summary)}${a.reason?' — السبب: '+esc(a.reason):''}</div>`).join('')||'<p class="empty">لا تصحيحات أو شطب بعد.</p>'}</div>`}
+function askReason(what){const r=prompt(what+'\nاكتب سبب التصحيح/الشطب (يظهر في سجل التدقيق ولا يمكن إخفاؤه):','');if(r===null)return null;if(!r.trim()){toast('لازم تكتب السبب، ما في تعديل أو شطب صامت.','err');return null}return r.trim()}
 function canManageAccounts(){return isOwner()}
 function roleLabel(role){return role==='owner'?'المستقبِل (راعي الكنيسة/صاحب الفعالية)':(ROLES[role]||role||'')}
 function nav(screen,params){hideToast();stack.push(Object.assign({screen:screen},params||{}));render()}
@@ -861,7 +870,7 @@ function filteredTransactions(){
 function totalsByCurrency(list){
  const out={};
  Object.keys(CURRENCIES).forEach(c=>out[c]={income:0,expense:0,net:0});
- (list||[]).forEach(t=>{
+ (list||[]).forEach(t=>{if(t.voidedAt)return;
   if(!out[t.currency])out[t.currency]={income:0,expense:0,net:0};
   if(t.type==='income'){out[t.currency].income+=t.amount;out[t.currency].net+=t.amount}
   else{out[t.currency].expense+=t.amount;out[t.currency].net-=t.amount}
@@ -959,9 +968,9 @@ function unifiedNet(totals){
  return {total:total,missing:missing,
   usdApprox:(s.sell>0&&!missing.length)?total/s.sell:null};
 }
-function debtPaid(d){return (d.payments||[]).reduce((s,p)=>s+p.amount,0)}
+function debtPaid(d){if(d.voidedAt)return 0;return (d.payments||[]).filter(p=>!p.voidedAt).reduce((s,p)=>s+p.amount,0)}
 function debtRemaining(d){return Math.round((d.amount-debtPaid(d))*100)/100}
-function debtStatus(d){
+function debtStatus(d){if(d.voidedAt)return{key:'paid',label:'مشطوب',cls:'paid'};
  const rem=debtRemaining(d);
  if(rem<=0)return {key:'paid',label:'مسدّد ✓',cls:'green'};
  if(!d.dueDate)return {key:'open',label:'قائم',cls:'gray'};
@@ -975,6 +984,22 @@ function debtStatus(d){
 function debtAlerts(){
  return db.debts.filter(d=>{const s=debtStatus(d);return s.key==='overdue'||s.key==='soon'})
   .sort((a,b)=>(a.dueDate||'9999').localeCompare(b.dueDate||'9999'));
+}
+function debtPartyLabel(d){return (d.direction==='toChurch'?'المدين للكنيسة: ':'الدائن على الكنيسة: ')+d.person}
+function debtReason(d){return String(d.reason||d.note||'')}
+function debtWhen(d){return dateLabel(d.date)+(d.time?' الساعة '+d.time:' (الوقت غير مسجّل في دين قديم)')}
+function debtMetaHTML(d){
+ return `<div class="sub"><b>${esc(debtPartyLabel(d))}</b> · عملة الاستدانة: ${esc(CURRENCIES[d.currency].label)} (${esc(CURRENCIES[d.currency].symbol)})</div>
+ <div class="sub">سبب الدين: ${debtReason(d)?esc(debtReason(d)):'<b>غير مسجّل — يُستكمل عند التصحيح</b>'}</div>
+ <div class="sub">تاريخ وتوقيت الاستدانة: ${esc(debtWhen(d))} · الوقت المتوقع للسداد: ${d.dueDate?esc(dateLabel(d.dueDate)):'<b>غير محدد — يُستكمل عند التصحيح</b>'}</div>
+ <div class="sub">قام بالعملية وسجّلها: ${d.createdByName?esc(d.createdByName):'غير مسجّل في دين قديم'}</div>`;
+}
+function fundBalanceHTML(){
+ const totals=currentTotals();const uni=unifiedNet(totals);
+ const chips=Object.keys(CURRENCIES).map(c=>`<span class="balanceChip"><b>${esc(CURRENCIES[c].label)}: ${esc(fmtMoney(totals[c].net,c))}</b><small>وارد ${esc(fmtNum(totals[c].income))} · مصروف ${esc(fmtNum(totals[c].expense))}</small></span>`).join('');
+ return `<div class="fundBalance" role="status" aria-label="رصيد الصندوق الحالي"><div class="balanceTitle">💰 رصيد الصندوق الحالي <small>(صافي المدخول والمصروف، كل الفترات، المشطوب لا يُحتسب)</small></div>
+ <div class="balanceChips">${chips}</div>
+ <div class="balanceUnified">${uni.missing.length?'الرصيد الموحّد بالليرة غير مكتمل، ينقص '+esc(uni.missing.join(' و')):'الرصيد الموحّد بالليرة السورية: <b>'+esc(fmtMoney(uni.total,'SYP'))+'</b> <small>('+esc(fmtNum(uni.total/100))+' ل.س جديدة · بسعر دولار الليرة اليوم '+esc(rateSourceLabel())+')</small>'}</div></div>`;
 }
 
 /* ---------- واجهة مساعدة ---------- */
@@ -1435,7 +1460,7 @@ function render(preserve){
  }
  const cur=stack[stack.length-1];
  const tn=treasurerName();
- top.innerHTML=`<div class="brand">${logoHTML(76,'headerLogo')}<div><div class="title">${APP_NAME}</div><div class="sub">${esc(churchName())}${tn?' · أمين الصندوق: '+esc(tn):''}</div><div class="versionStamp">${versionStamp()}</div></div></div><div class="who"><div>${esc(m.name)}</div><span class="badge">${esc(roleLabel(m.role))}</span></div>`;
+ top.innerHTML=`<div class="brand">${logoHTML(76,'headerLogo')}<div><div class="title">${APP_NAME}</div><div class="sub">${esc(churchName())}${tn?' · أمين الصندوق: '+esc(tn):''}</div><div class="versionStamp">${versionStamp()}</div></div></div><div class="who"><div>${esc(m.name)}</div><span class="badge">${esc(roleLabel(m.role))}</span></div>`+fundBalanceHTML();
  const alerts=debtAlerts().length;
  const tabs=[['home','الرئيسية'],['transactions','الحركات'],['debts','الدائن والمدين'],['reports','التقارير']];
  if(canManageAccounts())tabs.push(['accounts','الحسابات']);
@@ -1941,11 +1966,11 @@ function totalsCardsHTML(totals,title){
 }
 function txCardHTML(t,showActions){
  const inc=t.type==='income';
- return `<div class="card"><div class="row"><b>${inc?'وارد':'مصروف'} — ${esc(t.category)}</b>
- <span class="txAmount ${inc?'amountIn':'amountOut'}">${inc?'+':'−'} ${esc(fmtMoney(t.amount,t.currency))}</span></div>
+ return `<div class="card" ${t.voidedAt?'style="opacity:.65"':''}><div class="row"><b ${t.voidedAt?'style="text-decoration:line-through"':''}>${inc?'وارد':'مصروف'} — ${esc(t.category)}${t.voidedAt?' (مشطوبة)':''}</b>
+ <span class="txAmount ${inc?'amountIn':'amountOut'}" ${t.voidedAt?'style="text-decoration:line-through"':''}>${inc?'+':'−'} ${esc(fmtMoney(t.amount,t.currency))}</span></div>
  <div class="sub">${esc(dateLabel(t.date))}${t.person?' · '+esc(t.person):''}${t.note?' · '+esc(t.note):''}</div>
- ${t.createdByName?`<div class="sub">سجّلها: ${esc(t.createdByName)}</div>`:''}
- ${showActions&&canEditFinance()?`<div class="row"><button class="small" data-edit-tx="${t.id}">تعديل</button><button class="danger small" data-del-tx="${t.id}">حذف</button></div>`:''}
+ ${t.createdByName?`<div class="sub">سجّلها: ${esc(t.createdByName)}</div>`:''}${correctionsHTML(t)}
+ ${showActions&&canEditFinance()&&!t.voidedAt?`<div class="row"><button class="small" data-edit-tx="${t.id}">تعديل</button><button class="danger small" data-del-tx="${t.id}">شطب</button></div>`:''}
  </div>`;
 }
 function debtAlertHTML(){
@@ -1955,6 +1980,7 @@ function debtAlertHTML(){
   const st=debtStatus(d);
   return `<div class="card alertCard ${st.key==='overdue'?'overdue':''}"><div class="row"><b>${d.direction==='toChurch'?'للكنيسة عند':'على الكنيسة لـ'} ${esc(d.person)}</b><span class="badge ${st.cls}">${esc(st.label)}</span></div>
   <div class="sub">المتبقي ${esc(fmtMoney(debtRemaining(d),d.currency))} من ${esc(fmtMoney(d.amount,d.currency))}</div>
+  ${debtMetaHTML(d)}
   <button class="small" data-open-debt="${d.id}">فتح الدين</button></div>`;
  }).join('');
 }
@@ -1996,7 +2022,7 @@ function txFormHTML(id,type){
  const txType=t?t.type:(type==='expense'?'expense':'income');
  const cats=(txType==='income'?INCOME_CATS:EXPENSE_CATS).slice();
  if(t&&t.category&&!cats.includes(t.category))cats.push(t.category);
- return `${backBtn()}<h2>${t?'تعديل حركة':'تسجيل '+(txType==='income'?'وارد':'مصروف')}</h2>
+ return `${backBtn()}<h2>${t?'تصحيح حركة':'تسجيل '+(txType==='income'?'وارد':'مصروف')}</h2>
  <div class="card">
  <label>النوع<select id="txType">
   <option value="income" ${txType==='income'?'selected':''}>وارد</option>
@@ -2008,8 +2034,8 @@ function txFormHTML(id,type){
  <label>الاسم (اختياري)<input id="txPerson" maxlength="80" value="${t?esc(t.person):''}" placeholder="من أعطى أو لمن صُرف"></label>
  <label>ملاحظة (اختياري)<textarea id="txNote" maxlength="300" rows="2">${t?esc(t.note):''}</textarea></label>
  <p class="err" id="txErr" role="alert"></p>
- <button class="primary" id="saveTxBtn">${t?'حفظ التعديل':'تسجيل الحركة'}</button>
- ${t?'<button class="danger" id="delTxBtn">حذف هذه الحركة</button>':''}
+ <button class="primary" id="saveTxBtn">${t?'حفظ التصحيح':'تسجيل الحركة'}</button>
+ ${t?'<button class="danger" id="delTxBtn">شطب هذه الحركة</button>':''}
  </div>`;
 }
 
@@ -2017,11 +2043,11 @@ function txFormHTML(id,type){
 let debtFilter='all'; // all|toChurch|byChurch|alerts|paid
 function debtCardHTML(d){
  const st=debtStatus(d);
- return `<div class="card ${st.key==='overdue'?'alertCard overdue':st.key==='soon'?'alertCard':''}">
- <div class="row"><b>${d.direction==='toChurch'?'للكنيسة عند الناس':'على الكنيسة'} — ${esc(d.person)}</b><span class="badge ${st.cls}">${esc(st.label)}</span></div>
+ return `<div class="card ${st.key==='overdue'?'alertCard overdue':st.key==='soon'?'alertCard':''}" ${d.voidedAt?'style="opacity:.65"':''}>
+ <div class="row"><b ${d.voidedAt?'style="text-decoration:line-through"':''}>${d.direction==='toChurch'?'للكنيسة عند الناس':'على الكنيسة'} — ${esc(d.person)}</b><span class="badge ${st.cls}">${esc(st.label)}</span></div>
  <div class="sub">الأصل ${esc(fmtMoney(d.amount,d.currency))} · المدفوع ${esc(fmtMoney(debtPaid(d),d.currency))} · <b>المتبقي ${esc(fmtMoney(debtRemaining(d),d.currency))}</b></div>
- <div class="sub">من ${esc(dateLabel(d.date))}${d.dueDate?' · الاستحقاق '+esc(dateLabel(d.dueDate)):''}${d.note?' · '+esc(d.note):''}</div>
- <button class="small" data-open-debt="${d.id}">الدفعات والتفاصيل</button></div>`;
+ ${debtMetaHTML(d)}
+ ${correctionsHTML(d)}<button class="small" data-open-debt="${d.id}">الدفعات والتفاصيل</button></div>`;
 }
 function debtsHTML(){
  let list=db.debts.slice().sort((a,b)=>{
@@ -2041,7 +2067,7 @@ function debtsHTML(){
  });
  const sumText=obj=>Object.keys(CURRENCIES).filter(c=>obj[c]).map(c=>fmtMoney(obj[c],c)).join(' · ')||'لا شيء';
  return `<h2>الدائن والمدين</h2>
- <p class="note">سجل متابعة للديون ودفعاتها واستحقاقها، منفصل عن حركات الصندوق؛ الدفعة هنا لا تغيّر صافي الصندوق حتى تُسجَّل حركة وارد أو مصروف.</p>
+ <p class="note">كل دين يظهر فيه اسم الدائن أو المدين والسبب ومن قام بالعملية وتاريخ وتوقيت الاستدانة والوقت المتوقع للسداد وعملة الاستدانة. سجل متابعة للديون ودفعاتها واستحقاقها، منفصل عن حركات الصندوق؛ الدفعة هنا لا تغيّر صافي الصندوق حتى تُسجَّل حركة وارد أو مصروف.</p>
  ${canEditFinance()?`<button class="primary" id="addDebtBtn">+ تسجيل دين جديد</button>`:`<p class="note">اطلاع فقط، بلا تسجيل أو تعديل أو حذف.</p>`}
  ${debtAlertHTML()}
  <div class="stats">
@@ -2056,19 +2082,24 @@ function debtsHTML(){
 function debtFormHTML(id){
  const d=id?db.debts.find(x=>x.id===id):null;
  if(id&&!d)return `<h2>دين غير موجود</h2><p class="empty">هذا الدين لم يعد موجودًا.</p>`;
- return `${backBtn()}<h2>${d?'تعديل دين':'تسجيل دين جديد'}</h2><div class="card">
+ return `${backBtn()}<h2>${d?'تصحيح دين':'تسجيل دين جديد'}</h2><div class="card">
  <label>الاتجاه<select id="debtDirection">
   <option value="toChurch" ${d&&d.direction==='toChurch'?'selected':''}>للكنيسة عند الناس (مدين للكنيسة)</option>
   <option value="byChurch" ${d&&d.direction==='byChurch'?'selected':''}>على الكنيسة (الكنيسة مدينة)</option></select></label>
- <label>اسم الشخص أو الجهة<input id="debtPerson" maxlength="80" value="${d?esc(d.person):''}"></label>
+ <label>اسم الدائن أو المدين (الشخص أو الجهة) *<input id="debtPerson" maxlength="80" value="${d?esc(d.person):''}" placeholder="إن كانت للكنيسة عند الناس فهو المدين، وإن كانت على الكنيسة فهو الدائن"></label>
+ <label>سبب الدين / الاستدانة *<textarea id="debtReason" maxlength="300" rows="2" placeholder="لماذا نشأ هذا الدين؟">${d?esc(debtReason(d)):''}</textarea></label>
  <label>المبلغ الأصلي<input id="debtAmount" inputmode="decimal" value="${d?esc(d.amount):''}"></label>
- <label>العملة<select id="debtCurrency">${Object.keys(CURRENCIES).map(c=>`<option value="${c}" ${d&&d.currency===c?'selected':''}>${CURRENCIES[c].label} (${CURRENCIES[c].symbol})</option>`).join('')}</select></label>
- <label>تاريخ الدين<input type="date" id="debtDate" value="${d?esc(d.date):todayStr()}"></label>
- <label>تاريخ الاستحقاق (اختياري، للتنبيه عند القرب أو التأخر)<input type="date" id="debtDue" value="${d?esc(d.dueDate):''}"></label>
- <label>ملاحظة (اختياري)<textarea id="debtNote" maxlength="300" rows="2">${d?esc(d.note):''}</textarea></label>
+ <label>عملة الاستدانة *<select id="debtCurrency">${Object.keys(CURRENCIES).map(c=>`<option value="${c}" ${d&&d.currency===c?'selected':''}>${CURRENCIES[c].label} (${CURRENCIES[c].symbol})</option>`).join('')}</select></label>
+ <div class="filterGrid">
+ <label>تاريخ الاستدانة *<input type="date" id="debtDate" value="${d?esc(d.date):todayStr()}"></label>
+ <label>توقيت الاستدانة (الساعة) *<input type="time" id="debtTime" value="${d&&d.time?esc(d.time):''}"></label>
+ </div>
+ <label>الوقت المتوقع لسداد الدين (تاريخ السداد المتوقع) *<input type="date" id="debtDue" value="${d?esc(d.dueDate):''}"></label>
+ <label>ملاحظة إضافية (اختياري)<textarea id="debtNote" maxlength="300" rows="2">${d?esc(d.note):''}</textarea></label>
+ <p class="note">قام بالعملية: ${d&&d.createdByName?esc(d.createdByName)+' (مسجّل تلقائيًا عند إنشاء الدين)':'أنت، ويُسجَّل اسمك تلقائيًا عند الحفظ'}.</p>
  <p class="err" id="debtErr" role="alert"></p>
- <button class="primary" id="saveDebtBtn">${d?'حفظ التعديل':'تسجيل الدين'}</button>
- ${d?'<button class="danger" id="delDebtBtn">حذف هذا الدين ودفعاته</button>':''}
+ <button class="primary" id="saveDebtBtn">${d?'حفظ التصحيح':'تسجيل الدين'}</button>
+ ${d?'<button class="danger" id="delDebtBtn">شطب هذا الدين</button>':''}
  </div>`;
 }
 function debtDetailHTML(id){
@@ -2079,19 +2110,21 @@ function debtDetailHTML(id){
  return `${backBtn()}<h2>${d.direction==='toChurch'?'للكنيسة عند':'على الكنيسة لـ'} ${esc(d.person)}</h2>
  <div class="card"><div class="row"><b>المتبقي ${esc(fmtMoney(debtRemaining(d),d.currency))}</b><span class="badge ${st.cls}">${esc(st.label)}</span></div>
  <div class="sub">الأصل ${esc(fmtMoney(d.amount,d.currency))} · المدفوع ${esc(fmtMoney(debtPaid(d),d.currency))}</div>
- <div class="sub">من ${esc(dateLabel(d.date))}${d.dueDate?' · الاستحقاق '+esc(dateLabel(d.dueDate)):''}${d.note?' · '+esc(d.note):''}</div>
- ${canEditFinance()?`<div class="row"><button class="small" id="editDebtBtn">تعديل الدين</button><button class="danger small" id="delDebtBtn2">حذف الدين</button></div>`:''}
+ ${debtMetaHTML(d)}${d.note&&d.note!==debtReason(d)?`<div class="sub">ملاحظة: ${esc(d.note)}</div>`:''}
+ ${correctionsHTML(d)}${canEditFinance()&&!d.voidedAt?`<div class="row"><button class="small" id="editDebtBtn">تصحيح الدين</button><button class="danger small" id="delDebtBtn2">شطب الدين</button></div>`:''}
  </div>
  ${canEditFinance()&&debtRemaining(d)>0?`<div class="card"><h3>تسجيل دفعة</h3>
  <label>مبلغ الدفعة (${CURRENCIES[d.currency].symbol})<input id="payAmount" inputmode="decimal" placeholder="المتبقي ${esc(fmtNum(debtRemaining(d)))}"></label>
- <label>تاريخ الدفعة<input type="date" id="payDate" value="${todayStr()}"></label>
+ <div class="filterGrid"><label>تاريخ الدفعة<input type="date" id="payDate" value="${todayStr()}"></label>
+ <label>توقيت الدفعة (الساعة)<input type="time" id="payTime" value=""></label></div>
  <label>ملاحظة (اختياري)<input id="payNote" maxlength="200"></label>
  <p class="err" id="payErr" role="alert"></p>
  <button class="primary" id="addPayBtn">تسجيل الدفعة</button></div>`:''}
  <h3>الدفعات (${payments.length})</h3>
- ${payments.map(p=>`<div class="card"><div class="row"><b>${esc(fmtMoney(p.amount,d.currency))}</b><span class="sub">${esc(dateLabel(p.date))}</span></div>
+ ${payments.map(p=>`<div class="card" ${p.voidedAt?'style="opacity:.65"':''}><div class="row"><b ${p.voidedAt?'style="text-decoration:line-through"':''}>${esc(fmtMoney(p.amount,d.currency))}${p.voidedAt?' (مشطوبة)':''}</b><span class="sub">${esc(dateLabel(p.date))}${p.time?' الساعة '+esc(p.time):''}</span></div>
  ${p.note?`<div class="sub">${esc(p.note)}</div>`:''}
- ${canEditFinance()?`<button class="danger small" data-del-pay="${p.id}">حذف الدفعة</button>`:''}</div>`).join('')||'<p class="empty">لا دفعات بعد.</p>'}`;
+ <div class="sub">سجّل الدفعة: ${p.createdByName?esc(p.createdByName):'غير مسجّل في دفعة قديمة'} · عملة الدفعة: ${esc(CURRENCIES[d.currency].label)}</div>
+ ${correctionsHTML(p)}${canEditFinance()&&!p.voidedAt&&!d.voidedAt?`<button class="danger small" data-del-pay="${p.id}">شطب الدفعة</button>`:''}</div>`).join('')||'<p class="empty">لا دفعات بعد.</p>'}`;
 }
 
 /* ---------- الحسابات (يديرها المستقبِل) ---------- */
@@ -2129,7 +2162,7 @@ function accountFormHTML(id){
  <p class="note">الرمز يُجزَّأ فورًا ويظهر مرة واحدة فقط في رسالة الدعوة بعد الحفظ.</p>
  <button class="small" id="genAccBtn">توليد رقم تعريف ورمز</button>
  <p class="err" id="accErr" role="alert"></p>
- <button class="primary" id="saveAccBtn">${a?'حفظ التعديل':'إضافة الحساب'}</button>
+ <button class="primary" id="saveAccBtn">${a?'حفظ التصحيح':'إضافة الحساب'}</button>
  </div>`;
 }
 function accountInviteText(a,pin){
@@ -2145,7 +2178,7 @@ function accountInviteText(a,pin){
 /* ---------- التقارير والتصدير والنسخ الاحتياطي ---------- */
 function categoryBreakdown(list,type){
  const map={};
- list.filter(t=>t.type===type).forEach(t=>{
+ list.filter(t=>t.type===type&&!t.voidedAt).forEach(t=>{
   const k=t.category+'|'+t.currency;
   map[k]=(map[k]||0)+t.amount;
  });
@@ -2172,7 +2205,7 @@ function reportsHTML(){
  <h3>المصروف بحسب البند</h3>
  ${categoryBreakdown(list,'expense').map(r=>`<div class="row"><span>${esc(r.category)}</span><b class="amountOut">${esc(fmtMoney(r.total,r.currency))}</b></div>`).join('')||'<p class="empty">لا مصروف في هذا العرض.</p>'}
  </div>
- <div class="card"><h3>التصدير والنسخ الاحتياطي</h3>
+ ${auditLogHTML()}<div class="card"><h3>التصدير والنسخ الاحتياطي</h3>
  <button class="primary" id="exportPdfBtn">تصدير تقرير PDF</button>
  <button class="primary" id="exportCsvBtn">تصدير الحركات المعروضة CSV</button>
  ${canEditFinance()?`<button class="primary" id="backupBtn">تنزيل نسخة احتياطية JSON</button>
@@ -2220,7 +2253,7 @@ function reportPdfHTML(){
  <table><thead><tr><th>العملة</th><th>الوارد</th><th>المصروف</th><th>الصافي</th></tr></thead><tbody>
  ${Object.keys(CURRENCIES).map(c=>`<tr><td>${CURRENCIES[c].label}</td><td class="in">${esc(fmtNum(totals[c].income))}</td><td class="out">${esc(fmtNum(totals[c].expense))}</td><td>${esc(fmtNum(totals[c].net))}</td></tr>`).join('')}
  </tbody></table>
- <h2>الصافي الحالي (كل الفترات)</h2>
+ <h2>رصيد الصندوق الحالي (كل الفترات)</h2>
  <table><thead><tr><th>العملة</th><th>الوارد</th><th>المصروف</th><th>الصافي الحالي</th></tr></thead><tbody>
  ${Object.keys(CURRENCIES).map(c=>`<tr><td>${CURRENCIES[c].label}</td><td class="in">${esc(fmtNum(current[c].income))}</td><td class="out">${esc(fmtNum(current[c].expense))}</td><td>${esc(fmtNum(current[c].net))}</td></tr>`).join('')}
  </tbody></table>
@@ -2238,8 +2271,8 @@ function reportPdfHTML(){
  ${list.slice().reverse().map(t=>`<tr><td>${esc(dateLabel(t.date))}</td><td>${t.type==='income'?'وارد':'مصروف'}</td><td>${esc(t.category)}</td><td class="${t.type==='income'?'in':'out'}">${esc(fmtMoney(t.amount,t.currency))}</td><td>${esc([t.person,t.note].filter(Boolean).join(' · '))}</td></tr>`).join('')||'<tr><td colspan="5">لا حركات</td></tr>'}
  </tbody></table>
  <h2>الدائن والمدين</h2>
- <table><thead><tr><th>الاتجاه</th><th>الشخص</th><th>الأصل</th><th>المدفوع</th><th>المتبقي</th><th>الاستحقاق</th><th>الحالة</th></tr></thead><tbody>
- ${debts.map(d=>`<tr><td>${d.direction==='toChurch'?'للكنيسة عند الناس':'على الكنيسة'}</td><td>${esc(d.person)}</td><td>${esc(fmtMoney(d.amount,d.currency))}</td><td>${esc(fmtMoney(debtPaid(d),d.currency))}</td><td>${esc(fmtMoney(debtRemaining(d),d.currency))}</td><td>${d.dueDate?esc(dateLabel(d.dueDate)):'—'}</td><td>${esc(debtStatus(d).label)}</td></tr>`).join('')||'<tr><td colspan="7">لا ديون</td></tr>'}
+ <table><thead><tr><th>الدائن / المدين</th><th>السبب</th><th>قام بالعملية</th><th>تاريخ وتوقيت الاستدانة</th><th>العملة</th><th>الأصل</th><th>المدفوع</th><th>المتبقي</th><th>السداد المتوقع</th><th>الحالة</th></tr></thead><tbody>
+ ${debts.map(d=>`<tr><td>${esc(debtPartyLabel(d))}</td><td>${esc(debtReason(d)||'غير مسجّل')}</td><td>${esc(d.createdByName||'غير مسجّل')}</td><td>${esc(debtWhen(d))}</td><td>${esc(CURRENCIES[d.currency].label)}</td><td>${esc(fmtMoney(d.amount,d.currency))}</td><td>${esc(fmtMoney(debtPaid(d),d.currency))}</td><td>${esc(fmtMoney(debtRemaining(d),d.currency))}</td><td>${d.dueDate?esc(dateLabel(d.dueDate)):'غير محدد'}</td><td>${esc(debtStatus(d).label)}</td></tr>`).join('')||'<tr><td colspan="10">لا ديون</td></tr>'}
  </tbody></table>
  <p class="sub">طلب التطبيق يتم من الأخ صموئيل سمعان — ${FOUNDER_PHONE}</p></body></html>`;
 }
@@ -2316,11 +2349,12 @@ function bind(cur){
   if(!canEditFinance()){toast('اطلاع فقط، لا حذف.','err');return}
   const t=db.transactions.find(x=>x.id===el.dataset.delTx);
   if(!t){render(true);return}
-  if(!confirm('حذف حركة '+(t.type==='income'?'الوارد':'المصروف')+' «'+t.category+'» بمبلغ '+fmtMoney(t.amount,t.currency)+'؟'))return;
+  const reason=askReason('شطب حركة '+(t.type==='income'?'الوارد':'المصروف')+' «'+t.category+'» بمبلغ '+fmtMoney(t.amount,t.currency)+'؟ ستبقى ظاهرة مشطوبة ولا تُحتسب.');if(!reason)return;
   await syncFromRemote();
-  db.transactions=db.transactions.filter(x=>x.id!==t.id);
-  db.deletedTransactions.push({id:t.id,at:nowISO()});
-  await saveAndReport(el,'تم حذف الحركة.');render(true);
+  const tt=db.transactions.find(x=>x.id===t.id);if(!tt||tt.voidedAt){render(true);return}
+  tt.voidedAt=nowISO();tt.voidReason=reason;tt.voidedBy=actorName();tt._u=tt.voidedAt;
+  addAudit('void','transaction',tt.id,'شطب حركة '+(tt.type==='income'?'وارد':'مصروف')+' '+tt.category+' '+fmtMoney(tt.amount,tt.currency),reason);
+  await saveAndReport(el,'شُطبت الحركة وبقيت ظاهرة مشطوبة ولا تُحتسب.');render(true);
  }));
  document.querySelectorAll('[data-open-debt]').forEach(el=>el.onclick=()=>nav('debtDetail',{id:el.dataset.openDebt}));
  // نموذج حركة
@@ -2350,6 +2384,12 @@ function bind(cur){
   if(cur.id){
    const t=db.transactions.find(x=>x.id===cur.id);
    if(!t){toast('هذه الحركة لم تعد موجودة.','warn');stack=[{screen:'transactions'}];render();return}
+   const changes=diffText(t,{type:type==='income'?'وارد':'مصروف',category:category,amount:fmtMoney(amount,currency),date:date,person:person,note:note},{type:'النوع',category:'البند',amount:'المبلغ',date:'التاريخ',person:'الاسم',note:'الملاحظة'});
+   // مقارنة النوع والمبلغ بصيغتهما المعروضة
+   const realChanges=changes.filter(c=>!c.startsWith('النوع')||t.type!==type);
+   if(realChanges.length){const reason=askReason('تصحيح حركة: '+realChanges.join('؛ '));if(!reason)return;
+    t.corrections=t.corrections||[];t.corrections.push({at:now,by:actorName(),changes:realChanges,reason:reason});
+    addAudit('correct','transaction',t.id,'تصحيح حركة '+t.category+': '+realChanges.join('؛ '),reason);}
    Object.assign(t,{type:type,category:category,amount:amount,currency:currency,date:date,person:person,note:note,_u:now});
   }
   let pushReq=null;
@@ -2370,11 +2410,10 @@ function bind(cur){
  const delTx=document.getElementById('delTxBtn');
  if(delTx)delTx.onclick=()=>guard('delTxForm',delTx,async()=>{
   if(!canEditFinance()||!cur.id)return;
-  if(!confirm('حذف هذه الحركة نهائيًا؟'))return;
+  const reason=askReason('شطب هذه الحركة؟ ستبقى ظاهرة مشطوبة ولا تُحتسب.');if(!reason)return;
   await syncFromRemote();
-  db.transactions=db.transactions.filter(x=>x.id!==cur.id);
-  db.deletedTransactions.push({id:cur.id,at:nowISO()});
-  await saveAndReport(delTx,'تم حذف الحركة.');
+  const tt=db.transactions.find(x=>x.id===cur.id);if(tt&&!tt.voidedAt){tt.voidedAt=nowISO();tt.voidReason=reason;tt.voidedBy=actorName();tt._u=tt.voidedAt;addAudit('void','transaction',tt.id,'شطب حركة '+tt.category+' '+fmtMoney(tt.amount,tt.currency),reason)}
+  await saveAndReport(delTx,'شُطبت الحركة وبقيت ظاهرة مشطوبة.');
   stack=[{screen:'transactions'}];render();
  });
  // الديون
@@ -2387,15 +2426,20 @@ function bind(cur){
   const err=document.getElementById('debtErr');
   const direction=document.getElementById('debtDirection').value;
   const person=document.getElementById('debtPerson').value.trim();
+  const reasonText=document.getElementById('debtReason').value.trim();
   const amount=parseAmount(document.getElementById('debtAmount').value);
   const currency=document.getElementById('debtCurrency').value;
   const date=document.getElementById('debtDate').value;
+  const time=document.getElementById('debtTime').value;
   const dueDate=document.getElementById('debtDue').value;
   const note=document.getElementById('debtNote').value.trim();
-  if(!person){err.textContent='اكتب اسم الشخص أو الجهة.';return}
+  if(!person){err.textContent='اكتب اسم الدائن أو المدين.';return}
+  if(!reasonText){err.textContent='اكتب سبب الدين، فهو إلزامي لمنع التلاعب.';return}
   if(!(amount>0)){err.textContent='اكتب مبلغًا صحيحًا أكبر من صفر.';return}
-  if(!validDate(date)){err.textContent='اختر تاريخ الدين.';return}
-  if(dueDate&&!validDate(dueDate)){err.textContent='تاريخ الاستحقاق غير صحيح.';return}
+  if(!validDate(date)){err.textContent='اختر تاريخ الاستدانة.';return}
+  if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)){err.textContent='حدّد توقيت الاستدانة بالساعة، فالتوقيت مهم.';return}
+  if(!validDate(dueDate)){err.textContent='حدّد الوقت المتوقع لسداد الدين.';return}
+  if(dueDate<date){err.textContent='الوقت المتوقع للسداد لا يكون قبل تاريخ الاستدانة.';return}
   await syncFromRemote();
   const now=nowISO();
   let debtId=cur.id;
@@ -2404,18 +2448,22 @@ function bind(cur){
    if(!d){toast('هذا الدين لم يعد موجودًا.','warn');stack=[{screen:'debts'}];render();return}
    if(amount<debtPaid(d)){err.textContent='المبلغ الأصلي أقل من مجموع الدفعات المسجلة ('+fmtMoney(debtPaid(d),d.currency)+'). صحّح المبلغ أو احذف دفعة أولًا.';render(true);const e2=document.getElementById('debtErr');if(e2)e2.textContent=err.textContent;return}
    if(currency!==d.currency&&(d.payments||[]).length){const msg='لا تتغير عملة دين له دفعات مسجلة، حتى لا تُقرأ الدفعات بعملة غير عملتها. احذف الدفعات أولًا أو سجّل دينًا جديدًا بالعملة الصحيحة.';render(true);const e2=document.getElementById('debtErr');if(e2)e2.textContent=msg;toast(msg,'err');return}
-   Object.assign(d,{direction:direction,person:person,amount:amount,currency:currency,date:date,dueDate:dueDate,note:note,_u:now});
+   const changes=diffText({direction:d.direction==='toChurch'?'للكنيسة عند الناس':'على الكنيسة',person:d.person,reason:debtReason(d),amount:fmtMoney(d.amount,d.currency),currency:CURRENCIES[d.currency].label,date:d.date,time:d.time||'',dueDate:d.dueDate,note:d.note},{direction:direction==='toChurch'?'للكنيسة عند الناس':'على الكنيسة',person:person,reason:reasonText,amount:fmtMoney(amount,currency),currency:CURRENCIES[currency].label,date:date,time:time,dueDate:dueDate,note:note},{direction:'الاتجاه',person:'الدائن/المدين',reason:'السبب',amount:'المبلغ',currency:'عملة الاستدانة',date:'تاريخ الاستدانة',time:'توقيت الاستدانة',dueDate:'السداد المتوقع',note:'الملاحظة'});
+   if(changes.length){const reason=askReason('تصحيح دين: '+changes.join('؛ '));if(!reason)return;
+    d.corrections=d.corrections||[];d.corrections.push({at:now,by:actorName(),changes:changes,reason:reason});
+    addAudit('correct','debt',d.id,'تصحيح دين '+d.person+': '+changes.join('؛ '),reason);}
+   Object.assign(d,{direction:direction,person:person,reason:reasonText,amount:amount,currency:currency,date:date,time:time,dueDate:dueDate,note:note,_u:now});if(!d.createdByName){d.createdByName=me()?me().name:'';d.createdByCode=me()?me().code:''}
   }
   let pushReq=null;
   if(!cur.id){
    debtId=uid();
-   db.debts.push({id:debtId,direction:direction,person:person,amount:amount,currency:currency,date:date,
+   db.debts.push({id:debtId,direction:direction,person:person,reason:reasonText,amount:amount,currency:currency,date:date,time:time,
     dueDate:dueDate,note:note,payments:[],deletedPayments:[],
     createdByName:me()?me().name:'',createdByCode:me()?me().code:'',createdAt:now,_u:now});
    // دين جديد: طلب إشعار فوري متزامن لبقية الأطراف يُحفظ معه ويُرسل عبر الوسيط
    pushReq=queuePushRequest('debt',debtId,((direction==='toChurch'?'للكنيسة عند':'على الكنيسة لـ')+' '+person+' '+fmtMoney(amount,currency)).slice(0,300),me()?me().code:'','لبقية الأطراف');
   }
-  const savedOk=await saveAndReport(saveDebt,cur.id?'تم حفظ تعديل الدين.':'تم تسجيل الدين.');
+  const savedOk=await saveAndReport(saveDebt,cur.id?'تم حفظ تصحيح الدين.':'تم تسجيل الدين.');
   stack=[{screen:'debts'},{screen:'debtDetail',id:debtId}];render();
   if(pushReq){
    if(savedOk)await deliverPushRequest(pushReq,'لبقية الأطراف');
@@ -2426,11 +2474,10 @@ function bind(cur){
   if(!canEditFinance()){toast('اطلاع فقط، لا حذف.','err');return}
   const d=db.debts.find(x=>x.id===id);
   if(!d){render(true);return}
-  if(!confirm('حذف دين «'+d.person+'» ودفعاته نهائيًا؟'))return;
+  const reason=askReason('شطب دين «'+d.person+'»؟ سيبقى ظاهرًا مشطوبًا ولا يُحتسب.');if(!reason)return;
   await syncFromRemote();
-  db.debts=db.debts.filter(x=>x.id!==id);
-  db.deletedDebts.push({id:id,at:nowISO()});
-  await saveAndReport(btn,'تم حذف الدين.');
+  const dd=db.debts.find(x=>x.id===id);if(dd&&!dd.voidedAt){dd.voidedAt=nowISO();dd.voidReason=reason;dd.voidedBy=actorName();dd._u=dd.voidedAt;addAudit('void','debt',dd.id,'شطب دين '+dd.person+' '+fmtMoney(dd.amount,dd.currency),reason)}
+  await saveAndReport(btn,'شُطب الدين وبقي ظاهرًا مشطوبًا.');
   stack=[{screen:'debts'}];render();
  }
  const delDebt=document.getElementById('delDebtBtn');
@@ -2445,6 +2492,7 @@ function bind(cur){
   const err=document.getElementById('payErr');
   const amount=parseAmount(document.getElementById('payAmount').value);
   const date=document.getElementById('payDate').value;
+  const time=document.getElementById('payTime')?document.getElementById('payTime').value:'';
   const note=document.getElementById('payNote').value.trim();
   if(!(amount>0)){err.textContent='اكتب مبلغ دفعة صحيحًا أكبر من صفر.';return}
   if(!validDate(date)){err.textContent='اختر تاريخ الدفعة.';return}
@@ -2456,22 +2504,21 @@ function bind(cur){
    render(true);const e2=document.getElementById('payErr');if(e2)e2.textContent=msg;toast(msg,'err');return;
   }
   const now=nowISO();
-  d.payments.push({id:uid(),amount:amount,date:date,note:note,_u:now});
+  d.payments.push({id:uid(),amount:amount,date:date,time:/^([01]\d|2[0-3]):[0-5]\d$/.test(time)?time:'',note:note,createdByName:me()?me().name:'',createdByCode:me()?me().code:'',createdAt:now,_u:now});
   d._u=now;
   await saveAndReport(addPay,debtRemaining(d)<=0?'تم تسجيل الدفعة، وسُدّد الدين كاملًا ✓':'تم تسجيل الدفعة.');
   render(true);
  });
  document.querySelectorAll('[data-del-pay]').forEach(el=>el.onclick=()=>guard('delPay'+el.dataset.delPay,el,async()=>{
   if(!canEditFinance()){toast('اطلاع فقط، لا حذف.','err');return}
-  if(!confirm('حذف هذه الدفعة؟'))return;
+  const reason=askReason('شطب هذه الدفعة؟ ستبقى ظاهرة مشطوبة ولا تُحتسب.');if(!reason)return;
   await syncFromRemote();
   const d=db.debts.find(x=>x.id===cur.id);
   if(!d){stack=[{screen:'debts'}];render();return}
-  d.payments=d.payments.filter(p=>p.id!==el.dataset.delPay);
-  d.deletedPayments=d.deletedPayments||[];
-  d.deletedPayments.push({id:el.dataset.delPay,at:nowISO()});
+  const pay=(d.payments||[]).find(p=>p.id===el.dataset.delPay);
+  if(pay&&!pay.voidedAt){pay.voidedAt=nowISO();pay.voidReason=reason;pay.voidedBy=actorName();pay._u=pay.voidedAt;addAudit('void','payment',pay.id,'شطب دفعة '+fmtMoney(pay.amount,d.currency)+' من دين '+d.person,reason)}
   d._u=nowISO();
-  await saveAndReport(el,'تم حذف الدفعة.');render(true);
+  await saveAndReport(el,'شُطبت الدفعة وبقيت ظاهرة مشطوبة.');render(true);
  }));
  // الحسابات
  const addAcc=document.getElementById('addAccountBtn');
