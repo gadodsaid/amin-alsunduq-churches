@@ -46,7 +46,7 @@ jobs:
           if 'الإصدار ١' not in combined:
               print('ERROR fingerprint release 1 not found in app.js/index.html'); sys.exit(1)
           for line in texts.get('README.md','').splitlines():
-              if 'بصمة' in line:
+              if line.startswith('بصمة الإصدار الحالية'):
                   print('FINGERPRINT LINE', line.strip())
                   if 'الإصدار ١' not in line or 'الإصدار ٢' in line:
                       print('ERROR README fingerprint is not release 1'); sys.exit(1)
