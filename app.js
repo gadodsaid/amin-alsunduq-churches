@@ -26,7 +26,7 @@ function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=16; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
+const APP_BUILD=17; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
 const APP_UPDATE_PENDING_KEY='amin-alsunduq-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -1359,15 +1359,25 @@ async function deliverPushRequest(req,destLabel){
  // إعادة ربط هوية هذا الجهاز بالصندوق قبل الإرسال: إن كان الطرف واحدًا
  // فالإشعار يصل إليه نفسه، وتبديل الهوية بتطبيق كنيسة آخر هو سبب عدم الوصول.
  if(pushState==='subscribed')await tagPushSubscription(true);
- const relay=await relayPushRequest(req);
+ let relay=await relayPushRequest(req);
+ if(!relay.ok&&relay.reason==='request-not-found'){await save();relay=await relayPushRequest(req)}
  const cur=(db.pushRequests||[]).find(x=>x.id===req.id)||req;
+ if(!relay.ok&&['no-other-recipients','source-not-found','unknown-kind','empty-text'].includes(relay.reason)){
+  // طلب قديم مستحيل الإرسال (لا طرف آخر/لا مصدر): يُغلق نهائيًا ولا يبقى منتظرًا عالقًا
+  cur.status='done';cur.sentAt=nowISO();cur._u=cur.sentAt;cur.claimedBy=null;cur.claimedAt=null;cur.nextAttemptAt=null;cur.lastError=relay.detail||relay.reason;
+  persist();await save();
+  recordPushResult(true,'أُغلق طلب إشعار قديم لا يمكن إرساله ('+(relay.detail||relay.reason)+')، فلا يبقى منتظرًا.');
+  toast(lastPushResult.text,'ok');render(true);return {ok:true,skipped:true,recipients:0};
+ }
  if(relay.ok){
   cur.status=relay.skipped?'done':'sent';cur.sentAt=nowISO();cur._u=cur.sentAt;cur.claimedBy=null;cur.claimedAt=null;cur.lastError=null;cur.nextAttemptAt=null;
   if(typeof relay.recipients==='number')cur.recipients=relay.recipients;
   persist();await save();
   recordPushResult(true,relay.skipped?'أُغلق طلب إشعار قديم لم يعد له مصدر، فلا يبقى منتظرًا.':'نجح الإرسال الفوري '+destLabel+(relay.duplicate?' (كان مُرسلًا من قبل، فلم يُكرر)':relay.recipients!==null?' (المستلمون: '+relay.recipients+')':'')+'.');
  }else if(relay.reason==='in-progress'){
-  recordPushResult(false,'الإرسال الفوري '+destLabel+' جارٍ من جهاز آخر الآن، والطلب منتظر حتى تظهر نتيجته.');
+  cur.nextAttemptAt=new Date(Date.now()+30000).toISOString();cur._u=nowISO();persist();await save();
+  setTimeout(()=>processPendingPushRequests(false),31000);
+  recordPushResult(false,'الإرسال الفوري '+destLabel+' جارٍ من جهاز آخر الآن، وسيُتحقق من نتيجته تلقائيًا بعد نصف دقيقة.');
  }else{
   cur.status='pending';cur.attempts=(cur.attempts||0)+1;cur.claimedBy=null;cur.claimedAt=null;
   cur.lastError=relay.detail||relay.reason||'تعذر الإرسال';
@@ -1386,13 +1396,15 @@ async function processPendingPushRequests(manual){
  if(dirty)await save(); // حتى يجد الوسيط الطلب ومصدره على الخادم
  const now=Date.now();
  const due=(db.pushRequests||[]).filter(r=>r&&r.status==='pending'&&
-  (manual||((!r.nextAttemptAt||new Date(r.nextAttemptAt).getTime()<=now)&&(r.attempts||0)<50)));
+  (manual||(!r.nextAttemptAt||new Date(r.nextAttemptAt).getTime()<=now)));
  if(!due.length)return {sent:0,kept:pendingPushCount()};
  pendingPushProcessing=true;let sent=0,kept=0;
  try{
   for(const req of due){
-   const relay=await deliverPushRequest(req,req.destLabel||'');
-   if(relay.ok)sent++;else kept++;
+   try{
+    const relay=await deliverPushRequest(req,req.destLabel||'');
+    if(relay.ok)sent++;else kept++;
+   }catch(e){kept++;const cur=(db.pushRequests||[]).find(x=>x.id===req.id);if(cur){cur.nextAttemptAt=new Date(Date.now()+60000).toISOString();cur.lastError=String((e&&e.message)||e);cur._u=nowISO();persist()}}
   }
  }finally{pendingPushProcessing=false}
  return {sent:sent,kept:kept};

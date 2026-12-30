@@ -143,8 +143,11 @@ Deno.serve(async (req) => {
     }
     const others = (creatorCode: string) => {
       const rest = [...new Set(people)].filter((c) => c !== creatorCode);
-      // طرف واحد فقط: يصل الإشعار إلى المُدخِل نفسه بدل بقاء الطلب منتظرًا للأبد
-      return rest.length ? rest : (people.includes(creatorCode) ? [creatorCode] : rest);
+      // طرف واحد فقط أو مُدخِل لم يعد في القائمة: يصل الإشعار إلى المُدخِل
+      // نفسه (أو صاحب الطلب) بدل بقاء الطلب منتظرًا عالقًا للأبد
+      if (rest.length) return rest;
+      const self = creatorCode || String(request.fromCode || "");
+      return self ? [self] : rest;
     };
     if (request.kind === "transaction") {
       const tx = (data.transactions || []).find((t: any) => t && t.id === request.sourceId);
@@ -168,11 +171,8 @@ Deno.serve(async (req) => {
   if (!text.trim()) return await closeStale("empty-text");
   codes = [...new Set(codes.filter(Boolean))];
   if (!codes.length) {
-    return json({
-      ok: false,
-      reason: request.kind === "test" ? "no-recipients" : "no-other-recipients",
-      detail: "لا طرف آخر موجود بعد غير المُدخِل ليصله الإشعار.",
-    }, 502);
+    // لا مستلم ممكن أصلًا: يُغلق الطلب نهائيًا حتى لا يبقى منتظرًا عالقًا
+    return await closeStale("no-recipients-possible");
   }
   const externalIds = codes.map((c) => `${app}:${churchId}:${c}`);
 
