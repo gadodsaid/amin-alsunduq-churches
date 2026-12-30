@@ -26,7 +26,7 @@ function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=6; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
+const APP_BUILD=7; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
 const APP_UPDATE_PENDING_KEY='amin-alsunduq-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -1360,12 +1360,14 @@ function render(preserve){
  bind(cur);bindPushButtons();bindAppUpdate();restoreInputs(savedInputs);
 }
 function backBtn(){return stack.length>1?`<button class="back" id="backBtn">→ رجوع</button>`:''}
+/* بيان حماية ظاهر للرعاة والمستخدمين في بوابة الدخول وشاشاته، بصياغة صادقة بلا مبالغة */
+function securityStatementHTML(){return '<div class="card securityStatement" role="note"><b>🔒 محمي بموجب شفرة ورموز</b><p class="note">الدخول برقم تعريف ورمز شخصي لكل مستخدم، والرموز محفوظة مجزّأة لا نصًا واضحًا، وبيانات كل كنيسة منفصلة عن غيرها ومغلقة حتى على المؤسس بعد تسليمها، ولا تُقرأ ولا تُكتب إلا بعد التحقق عبر وسيط الحماية. حافظ على رمزك ولا تشاركه مع أحد.</p></div>'}
 function authHeaderHTML(){
  const specific=!!linkChurch;
  return `${logoHTML(170,'authLogo')}<h1>${APP_NAME}</h1>
  <p class="sub">${specific?esc(linkChurch.churchName):'لكل كنيسة أو فعالية صندوقها الخاص'}</p>
  <p class="versionStamp authVersion">${versionStamp()}</p>
- <p class="note">طلب التطبيق يتم من الأخ صموئيل سمعان</p>`;
+ <p class="note">طلب التطبيق يتم من الأخ صموئيل سمعان</p>${securityStatementHTML()}`;
 }
 function gateHTML(){
  if(linkChurchSlug&&linkChurchState==='loading')return `<div class="auth">${authHeaderHTML()}<h2>جارٍ فتح الرابط الخاص…</h2><p class="note">لحظة حتى تظهر الكنيسة أو الفعالية.</p>${themeHTML()}</div>`;

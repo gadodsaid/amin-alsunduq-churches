@@ -181,3 +181,5 @@ table.report th{background:var(--brand-gradient);color:var(--brand-ink)}
 .backupCard{border-inline-start:6px solid var(--accent,#b7791f)}
 .backupCard .check{display:flex;gap:10px;align-items:flex-start;margin:12px 0;font-weight:700}
 .backupCard .check input{width:auto;margin-top:4px}
+.securityStatement{text-align:center}
+.securityStatement p{margin:6px 0 0}
