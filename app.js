@@ -26,7 +26,7 @@ function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=18; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
+const APP_BUILD=19; // رقم البناء الداخلي: يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
 const APP_UPDATE_PENDING_KEY='amin-alsunduq-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -807,7 +807,7 @@ async function syncFromRemote(){
  else if(db.owner||db.accounts.length){dirty=true;pushRemote(true)}
  if(dirty&&!pushPending)pushRemote();
  const ae=document.activeElement;
- if(!(ae&&ae.tagName==='SELECT'))render(true);
+ if(!(ae&&/INPUT|SELECT|TEXTAREA/.test(ae.tagName)))render(true);
  return pulled;
 }
 /* ---------- الحسابات والصلاحيات ---------- */
@@ -927,7 +927,7 @@ async function refreshAutoUsd(force){
   autoUsdRate={buy:buy,sell:sell,at:new Date().toISOString(),source:'sp-today.com'};
   autoUsdError='';
   try{localStorage.setItem(USD_AUTO_KEY,JSON.stringify(autoUsdRate))}catch(e){}
-  if(me())render(true);
+  if(me()&&!(document.activeElement&&/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)))render(true);
   return true;
  };
  try{
@@ -950,7 +950,7 @@ async function refreshAutoUsd(force){
    }catch(e){}
   }
   autoUsdError='تعذّر جلب سعر الدولار من موقع الليرة اليوم الآن؛ يُستعمل السعر اليدوي حتى يعود الاتصال.';
-  if(me())render(true);
+  if(me()&&!(document.activeElement&&/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)))render(true);
   return false;
  }finally{autoUsdFetching=false}
 }
@@ -1050,7 +1050,7 @@ function restoreInputs(saved){
  if(!saved)return;
  const vals=saved.vals;
  document.querySelectorAll('#app input[id],#app select[id],#app textarea[id]').forEach(el=>{
-  if(el.type!=='file'&&vals[el.id]!==undefined&&vals[el.id]!==''){try{el.value=vals[el.id]}catch(e){}}
+  if(el.type!=='file'&&vals[el.id]!==undefined){try{el.value=vals[el.id]}catch(e){}}
  });
  if(saved.focus){
   const el=document.getElementById(saved.focus.id);
@@ -1924,23 +1924,71 @@ function filtersHTML(showTypeCategory,periodOnly){
   <label>العملة<select id="filterCurrency"><option value="all">كل العملات</option>
     ${Object.keys(CURRENCIES).map(c=>`<option value="${c}" ${filters.currency===c?'selected':''}>${CURRENCIES[c].label} (${CURRENCIES[c].symbol})</option>`).join('')}</select></label>
  </div>`}
- <p class="note">الفترة الحالية: ${esc(periodLabel())}</p></div>`;
+ <p class="note" id="filterStatus">الفترة الحالية: ${esc(periodLabel())}</p>
+ <div class="row"><button class="primary small" id="applyFiltersBtn" type="button">تطبيق التصفية</button><button class="small" id="resetFiltersBtn" type="button">مسح التصفية</button></div></div>`;
+}
+let filterSearchTimer=null;
+function filterCats(){
+ const cats=(filters.type==='income'?INCOME_CATS:filters.type==='expense'?EXPENSE_CATS:INCOME_CATS.concat(EXPENSE_CATS.filter(c=>!INCOME_CATS.includes(c)))).slice();
+ db.transactions.forEach(t=>{if((filters.type==='all'||t.type===filters.type)&&t.category&&!cats.includes(t.category))cats.push(t.category)});
+ return cats;
+}
+function readFilterControls(){
+ const month=document.getElementById('filterMonth');
+ if(month&&validMonth(month.value))filters.month=month.value;
+ const from=document.getElementById('filterFrom'),to=document.getElementById('filterTo');
+ if(from)filters.from=from.value;
+ if(to)filters.to=to.value;
+ if(filters.from&&filters.to&&filters.from>filters.to){const tmp=filters.from;filters.from=filters.to;filters.to=tmp;if(from)from.value=filters.from;if(to)to.value=filters.to}
+ const search=document.getElementById('filterSearch');
+ if(search)filters.search=search.value;
+ const type=document.getElementById('filterType');
+ if(type)filters.type=type.value;
+ const cat=document.getElementById('filterCategory');
+ if(cat)filters.category=cat.value;
+ const cur=document.getElementById('filterCurrency');
+ if(cur)filters.currency=cur.value;
+}
+/* تحديث النتائج فقط دون استبدال عناصر التصفية نفسها:
+   إعادة رسم الشاشة كاملة كانت تُغلق منتقي التاريخ/القائمة ولوحة
+   مفاتيح البحث على الهاتف فتبدو الخيارات لا تعمل. */
+function refreshFilterResults(){
+ readFilterControls();
+ const status=document.getElementById('filterStatus');
+ if(status)status.textContent='الفترة الحالية: '+periodLabel()+' · المعروض الآن: '+filteredTransactions().length+' حركة';
+ const el=document.getElementById('filterResults');
+ const cur=stack[stack.length-1];
+ if(!el||!cur){render(true);return}
+ if(cur.screen==='reports')el.innerHTML=reportsResultsHTML();
+ else if(cur.screen==='transactions')el.innerHTML=transactionsResultsHTML();
+ else if(cur.screen==='home')el.innerHTML=homeResultsHTML();
+ else{render(true);return}
+ bind(cur);bindPushButtons();
 }
 function bindFilters(){
- document.querySelectorAll('[data-period]').forEach(b=>b.onclick=()=>{filters.period=b.dataset.period;render(true)});
+ document.querySelectorAll('[data-period]').forEach(b=>b.onclick=()=>{readFilterControls();filters.period=b.dataset.period;render(true)});
  const month=document.getElementById('filterMonth');
- if(month)month.onchange=()=>{if(validMonth(month.value)){filters.month=month.value;render(true)}};
+ if(month){month.onchange=()=>refreshFilterResults();month.oninput=()=>refreshFilterResults()}
  const from=document.getElementById('filterFrom'),to=document.getElementById('filterTo');
- if(from)from.onchange=()=>{filters.from=from.value;render(true)};
- if(to)to.onchange=()=>{filters.to=to.value;render(true)};
+ if(from){from.onchange=()=>refreshFilterResults();from.oninput=()=>refreshFilterResults()}
+ if(to){to.onchange=()=>refreshFilterResults();to.oninput=()=>refreshFilterResults()}
  const search=document.getElementById('filterSearch');
- if(search)search.oninput=()=>{filters.search=search.value;render(true)};
+ if(search){search.oninput=()=>{filters.search=search.value;clearTimeout(filterSearchTimer);filterSearchTimer=setTimeout(refreshFilterResults,250)};search.onchange=()=>refreshFilterResults()}
  const type=document.getElementById('filterType');
- if(type)type.onchange=()=>{filters.type=type.value;filters.category='all';render(true)};
+ if(type)type.onchange=()=>{
+  filters.type=type.value;filters.category='all';
+  const cat=document.getElementById('filterCategory');
+  if(cat)cat.innerHTML='<option value="all">كل البنود</option>'+filterCats().map(c=>'<option value="'+esc(c)+'">'+esc(c)+'</option>').join('');
+  refreshFilterResults();
+ };
  const cat=document.getElementById('filterCategory');
- if(cat)cat.onchange=()=>{filters.category=cat.value;render(true)};
+ if(cat)cat.onchange=()=>refreshFilterResults();
  const cur=document.getElementById('filterCurrency');
- if(cur)cur.onchange=()=>{filters.currency=cur.value;render(true)};
+ if(cur)cur.onchange=()=>refreshFilterResults();
+ const apply=document.getElementById('applyFiltersBtn');
+ if(apply)apply.onclick=()=>{refreshFilterResults();toast('طُبّقت التصفية: '+filteredTransactions().length+' حركة في '+periodLabel()+'.')};
+ const reset=document.getElementById('resetFiltersBtn');
+ if(reset)reset.onclick=()=>{filters={period:'month',month:currentMonth(),from:todayStr().slice(0,8)+'01',to:todayStr(),search:'',type:'all',category:'all',currency:'all'};render(true);toast('مُسحت التصفية ورجع العرض للشهر الحالي.')};
 }
 
 function usdCardHTML(){
@@ -2009,12 +2057,17 @@ function homeHTML(){
  ${debtAlertHTML()}
  ${totalsCardsHTML(currentTotals(),'الصافي الحالي لكل عملة (كل الفترات)')}
  ${filtersHTML(false,true)}
- <div class="card"><h3>ملخص الفترة: ${esc(periodLabel())}</h3>
- <div class="tableWrap"><table class="report"><thead><tr><th>العملة</th><th>الوارد</th><th>المصروف</th><th>الصافي</th></tr></thead><tbody>
- ${Object.keys(CURRENCIES).map(c=>`<tr><td>${CURRENCIES[c].label}</td><td class="amountIn">${esc(fmtNum(periodTotals[c].income))}</td><td class="amountOut">${esc(fmtNum(periodTotals[c].expense))}</td><td class="${periodTotals[c].net<0?'amountOut':'amountIn'}">${esc(fmtNum(periodTotals[c].net))}</td></tr>`).join('')}
- </tbody></table></div></div>
+ <div id="filterResults">${homeResultsHTML()}</div>
  <h3>آخر الحركات</h3>
  ${recent.map(t=>txCardHTML(t,false)).join('')||'<p class="empty">لا حركات بعد.</p>'}`;
+}
+function homeResultsHTML(){
+ const periodList=db.transactions.filter(t=>inPeriod(t.date));
+ const periodTotals=totalsByCurrency(periodList);
+ return `<div class="card"><h3>ملخص الفترة: ${esc(periodLabel())}</h3>
+ <div class="tableWrap"><table class="report"><thead><tr><th>العملة</th><th>الوارد</th><th>المصروف</th><th>الصافي</th></tr></thead><tbody>
+ ${Object.keys(CURRENCIES).map(c=>`<tr><td>${CURRENCIES[c].label}</td><td class="amountIn">${esc(fmtNum(periodTotals[c].income))}</td><td class="amountOut">${esc(fmtNum(periodTotals[c].expense))}</td><td class="${periodTotals[c].net<0?'amountOut':'amountIn'}">${esc(fmtNum(periodTotals[c].net))}</td></tr>`).join('')}
+ </tbody></table></div></div>`;
 }
 function transactionsHTML(){
  const list=filteredTransactions();
@@ -2024,7 +2077,12 @@ function transactionsHTML(){
  ${canEditFinance()?`<div class="row"><button class="primary" id="addIncomeBtn" style="flex:1">+ تسجيل وارد</button><button class="primary" id="addExpenseBtn" style="flex:1">+ تسجيل مصروف</button></div>`
   :`<p class="note">اطلاع فقط، بلا تسجيل أو تعديل أو حذف.</p>`}
  ${filtersHTML(true)}
- <div class="card"><b>المعروض الآن (${list.length} حركة) — ${esc(periodLabel())}</b>
+ <div id="filterResults">${transactionsResultsHTML()}</div>`;
+}
+function transactionsResultsHTML(){
+ const list=filteredTransactions();
+ const totals=totalsByCurrency(list);
+ return `<div class="card"><b>المعروض الآن (${list.length} حركة) — ${esc(periodLabel())}</b>
  <div class="sub">${Object.keys(CURRENCIES).map(c=>CURRENCIES[c].label+': وارد '+fmtNum(totals[c].income)+' · مصروف '+fmtNum(totals[c].expense)+' · صافي '+fmtNum(totals[c].net)).join(' | ')}</div></div>
  ${list.map(t=>txCardHTML(t,true)).join('')||'<p class="empty">لا حركات مطابقة للفترة والبحث والتصفية.</p>'}`;
 }
@@ -2207,7 +2265,13 @@ function reportsHTML(){
  <p class="note">${esc(churchName())}${treasurerName()?' · أمين الصندوق: '+esc(treasurerName()):''}</p>
  ${usdCardHTML()}
  ${filtersHTML(true)}
- <div class="card"><h3>ملخص ${esc(periodLabel())} (${list.length} حركة معروضة)</h3>
+ <div id="filterResults">${reportsResultsHTML()}</div>`;
+}
+function reportsResultsHTML(){
+ const list=filteredTransactions();
+ const totals=totalsByCurrency(list);
+ const uni=unifiedNet(currentTotals());
+ return `<div class="card"><h3>ملخص ${esc(periodLabel())} (${list.length} حركة معروضة)</h3>
  <div class="tableWrap"><table class="report"><thead><tr><th>العملة</th><th>الوارد</th><th>المصروف</th><th>الصافي</th></tr></thead><tbody>
  ${Object.keys(CURRENCIES).map(c=>`<tr><td>${CURRENCIES[c].label}</td><td class="amountIn">${esc(fmtNum(totals[c].income))}</td><td class="amountOut">${esc(fmtNum(totals[c].expense))}</td><td class="${totals[c].net<0?'amountOut':'amountIn'}">${esc(fmtNum(totals[c].net))}</td></tr>`).join('')}
  </tbody></table></div>
