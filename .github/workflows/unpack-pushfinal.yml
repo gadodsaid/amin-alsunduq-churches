@@ -1,28 +1,33 @@
 name: unpack-pushfinal
 on:
-  push:
-    paths: ["amin-alsunduq-churches-pwa-v1-pushfinal.zip"]
   workflow_dispatch:
 permissions:
   contents: write
 jobs:
-  inspect:
+  publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Inspect package
+      - name: Publish package replace only
         run: |
           set -e
-          ls -l amin-alsunduq-churches-pwa-v1-pushfinal.zip
-          sha256sum amin-alsunduq-churches-pwa-v1-pushfinal.zip
           rm -rf /tmp/pkg && mkdir -p /tmp/pkg
           unzip -o amin-alsunduq-churches-pwa-v1-pushfinal.zip -d /tmp/pkg >/dev/null
           echo "===FILES==="
           find /tmp/pkg -type f | sort
-          echo "===SIZES==="
-          find /tmp/pkg -type f -exec wc -c {} + | sort -n
-          echo "===FINGERPRINT SEARCH==="
-          grep -RInE "v1|version|VERSION|fingerprint|build" /tmp/pkg --include='*.js' --include='*.html' --include='*.md' --include='*.txt' --include='*.json' | head -n 200 || true
-          echo "===CHURCH-APPS-PUSH FILES==="
-          find /tmp/pkg -path '*church-apps-push*' -type f | sort
-          for f in $(find /tmp/pkg -path '*church-apps-push*' -type f | sort); do echo "---FILE:$f"; sha256sum "$f"; wc -lc "$f"; echo "===BEGIN FUNCTION==="; cat "$f"; echo "===END FUNCTION==="; done
+          echo "===FINGERPRINT==="
+          sed -n '16,30p' /tmp/pkg/app.js
+          grep -n "APP_VERSION.*=.*1" /tmp/pkg/app.js
+          grep -n "APP_MARK\|APP_BUILD" /tmp/pkg/app.js | head
+          echo "===FUNCTION==="
+          sha256sum /tmp/pkg/supabase/functions/church-apps-push/index.ts
+          wc -lc /tmp/pkg/supabase/functions/church-apps-push/index.ts
+          cp -a /tmp/pkg/. ./
+          rm -f amin-alsunduq-churches-pwa-v1-pushfinal.zip
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git diff --cached --stat
+          git commit -m "Publish pushfinal package v1 replace only"
+          git push
