@@ -1,0 +1,26 @@
+name: unpack-usdcard
+on:
+  push:
+    paths:
+      - 'amin-alsunduq-churches-pwa-v1-usdcard.zip'
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack over existing files only
+        run: |
+          rm -rf /tmp/pkg && mkdir -p /tmp/pkg
+          unzip -o amin-alsunduq-churches-pwa-v1-usdcard.zip -d /tmp/pkg
+          SRC=$(find /tmp/pkg -name index.html -printf '%h\n' | head -1)
+          test -n "$SRC"
+          cp -a "$SRC"/. .
+          grep -Eq 'const APP_VERSION *= *1 *;' app.js
+          rm -f amin-alsunduq-churches-pwa-v1-usdcard.zip .github/workflows/unpack-usdcard.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "نشر حزمة usdcard (الإصدار ١)"
+          git push
