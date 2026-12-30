@@ -174,3 +174,10 @@ table.report th{background:var(--brand-gradient);color:var(--brand-ink)}
 .pushResult{font-size:14px;opacity:.92}
 .pushSteps{display:block;margin-top:6px;font-size:15px;line-height:1.7}
 .auth .versionStamp{color:var(--link)}
+
+/* الحماية المشدّدة: دعوة تظهر مرة واحدة وبطاقة النسخة الاحتياطية الكاملة */
+.inviteOnce{border:2px dashed var(--accent,#b7791f);border-radius:14px;padding:14px;margin:12px 0;background:var(--bg)}
+.inviteOnce .row{flex-wrap:wrap;justify-content:flex-start;gap:10px}
+.backupCard{border-inline-start:6px solid var(--accent,#b7791f)}
+.backupCard .check{display:flex;gap:10px;align-items:flex-start;margin:12px 0;font-weight:700}
+.backupCard .check input{width:auto;margin-top:4px}
