@@ -147,10 +147,11 @@ function afterLogin(data) {
     (churchName ? ' — صندوق ' + churchName : '') +
     '. اضغط زر التنزيل، وثبّت الإصدار الجديد فوق القديم بلا فقدان بيانات.';
   /* «تواصل معنا» للرعاة فقط: المستقبِل والراعي */
-  if (account.role === 'owner' || account.role === 'pastor') {
-    el('contactLine').innerHTML =
+  if ((account.role === 'owner' || account.role === 'pastor') &&
+      data.contact && data.contact.phone) {
+    el('contactLine').textContent =
       'لطلب التطبيق لكنيسة أخرى أو لأي استفسار: الأخ صموئيل سمعان ' +
-      '<span dir="ltr">+963938092717</span>';
+      data.contact.phone;
   } else {
     el('contactLine').textContent = '';
   }
