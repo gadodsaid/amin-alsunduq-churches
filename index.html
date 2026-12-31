@@ -101,8 +101,9 @@ var churchSlug = '';
 try { churchSlug = new URLSearchParams(location.search).get('church') || ''; } catch (e) {}
 var setupToken = '';
 try {
-  var m = String(location.hash || '').match(/setup=([A-Za-z0-9_-]+)/);
+  var m = String(location.hash || '').match(/[#&]setup=([A-Za-z0-9_-]+)/) || String(location.search || '').match(/[?&]setup=([A-Za-z0-9_-]+)/);
   if (m) setupToken = m[1];
+  if (setupToken) { var u = new URL(location.href); u.searchParams.delete('setup'); u.hash = ''; history.replaceState(null, '', u.pathname + u.search); }
 } catch (e) {}
 
 function el(id) { return document.getElementById(id); }
